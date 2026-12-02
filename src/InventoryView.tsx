@@ -38,6 +38,7 @@ import PullButton from './PullMenu';
 import { acLeaf, acPathLabel } from './ahCategories';
 import { useConsolidate, runConsolidateSelection, stopConsolidate, clearConsolidate, consolidableTotal, bagConsolidatable } from './consolidate';
 import { useAnon } from './anonymize';
+import InvBarStrip from './InvBarStrip';
 import { OpCard } from './OpCard';
 import { ALWAYS_BAGS, MOG_ONLY_BAGS, FLAG_NOTRADE } from './bagConstants';
 
@@ -1933,6 +1934,8 @@ export default function InventoryView() {
           )}
         </div>
       </div>
+
+      <InvBarStrip />
 
       <TradeBanner />
       <BulkOpBanner />

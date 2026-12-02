@@ -6,6 +6,8 @@ import NavRail, { type Section, GEARSETS_ENABLED } from './NavRail';
 import { GlobalReforgeTracker } from './reforgeProgress';
 import { useStickyChar, whenStickyLoaded, getStickyPersisted } from './sticky';
 import { openPoolWindow, openGearsetWindow, toggleGearsetWindow, useGearsetOpen, GEARSET_OPEN_KEY } from './overlayWindow';
+import { openInvBarWindow, INVBAR_OPEN_KEY } from './invBarWindow';
+import InvBarSettings from './InvBarSettings';
 import { DistributeHost } from './distributeHost';
 import { UseAllHost } from './useAllHost';
 import { TextTipHost } from './textTip';
@@ -272,6 +274,7 @@ function SettingsView({ tab }: { tab: SettingsTab }) {
           <Toggle on={settings.libraryAutoResize} onChange={(v) => setSettings({ ...settings, libraryAutoResize: v })} />
         </Row>
       </Group>
+      <InvBarSettings />
       </>}
       {tab === 'characters' && <CharactersSettings />}
       {tab === 'commands' && <>
@@ -497,6 +500,7 @@ export default function App() {
       done = true;
       if (getStickyPersisted('pool.overlay.wasopen', false)) void openPoolWindow();
       if (GEARSETS_ENABLED && getStickyPersisted(GEARSET_OPEN_KEY, false)) void openGearsetWindow();
+      if (getStickyPersisted(INVBAR_OPEN_KEY, false)) void openInvBarWindow();
     });
   }, []);
   useEffect(() => { void applyWindowSize(getMode()); }, []);

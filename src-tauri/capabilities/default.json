@@ -5,7 +5,8 @@
   "windows": [
     "main",
     "pool",
-    "gearsets"
+    "gearsets",
+    "invbar"
   ],
   "permissions": [
     "core:default",
@@ -27,6 +28,7 @@
     "core:window:allow-set-ignore-cursor-events",
     "core:window:allow-is-visible",
     "core:window:allow-set-size",
+    "core:window:allow-set-position",
     "core:window:allow-outer-size",
     "core:window:allow-scale-factor",
     "core:webview:allow-create-webview-window",

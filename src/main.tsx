@@ -6,13 +6,16 @@ import './styles.css';
 import App from './App';
 import PoolOverlay from './PoolOverlay';
 import GearsetWindow from './GearsetWindow';
+import InvBarOverlay from './InvBarOverlay';
 import { isPoolOverlay, isGearsetWindow } from './overlayWindow';
+import { isInvBarWindow } from './invBarWindow';
 import { startDebugLog } from './debugLog';
 
 const overlayMode = isPoolOverlay();
 const gearsetMode = isGearsetWindow();
-if (!overlayMode && !gearsetMode) startDebugLog(); // main window only -- rolling diagnostic log to disk
-if (overlayMode) {
+const invBarMode = isInvBarWindow();
+if (!overlayMode && !gearsetMode && !invBarMode) startDebugLog(); // main window only -- rolling diagnostic log to disk
+if (overlayMode || invBarMode) {
   document.documentElement.style.background = 'transparent';
   document.body.style.background = 'transparent';
 }
@@ -31,6 +34,6 @@ window.addEventListener('unhandledrejection', (e) => logErr('reject', String((e.
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    {overlayMode ? <PoolOverlay /> : gearsetMode ? <GearsetWindow /> : <App />}
+    {overlayMode ? <PoolOverlay /> : gearsetMode ? <GearsetWindow /> : invBarMode ? <InvBarOverlay /> : <App />}
   </StrictMode>,
 );
