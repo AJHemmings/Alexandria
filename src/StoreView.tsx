@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
-import { useKnownCharacters, useAvailableIcons, storeRequest, storeStop, type KnownChar } from './bridge';
+import { useKnownCharacters, useAvailableIcons, storeRequest, storeStop, cipherTurnIn, type KnownChar } from './bridge';
 import { IconInner } from './atlasIcon';
-import { Group, Stepper } from './ui';
+import { Group, Stepper, Toggle, Button } from './ui';
 import { useSettings } from './settings';
 import { useAnon } from './anonymize';
 import { OpGlyph } from './OpCard';
@@ -18,9 +18,13 @@ const WAYPOINT_ZONES = new Set([243, 245, 247, 248, 249, 252, 256, 257, 260, 261
 const USE_IDS = new Set([8973]);
 const isUse = (id: number) => USE_IDS.has(id);
 
+// Rem's Tale Chapters (Ch.1 = 4064 ... Ch.10 = 4073): the only items Monisette caps at 255 stored, so
+// "Drop Extra" discards the surplus that won't fit rather than leaving it clogging your bags.
+const isRemTale = (id: number) => id >= 4064 && id <= 4073;
+
 type Holder = { c: KnownChar; count: number };
 type ItemAgg = { id: number; n: string; holders: Holder[]; total: number };
-type NpcAgg = { npc: string; chars: KnownChar[]; items: ItemAgg[]; batch?: number };
+type NpcAgg = { npc: string; chars: KnownChar[]; items: ItemAgg[]; batch?: number; kind?: 'cipher' };
 
 const snapAmt = (v: number, total: number, batch?: number) => {
   if (!batch || batch <= 1) return Math.max(1, Math.min(v, total));
@@ -63,14 +67,16 @@ export default function StoreView() {
   const assetsAny = useMemo(() => online.find((c) => c.assets)?.assets, [online]);
 
   const [amounts, setAmounts] = useState<Record<string, number>>({});
+  const [dropExtra, setDropExtra] = useState(false);
 
   const npcs = useMemo<NpcAgg[]>(() => {
-    const m = new Map<string, { chars: Set<KnownChar>; items: Map<number, ItemAgg>; batch?: number }>();
+    const m = new Map<string, { chars: Set<KnownChar>; items: Map<number, ItemAgg>; batch?: number; kind?: 'cipher' }>();
     for (const c of online) {
       for (const z of c.storeZone ?? []) {
         let e = m.get(z.npc);
         if (!e) { e = { chars: new Set(), items: new Map() }; m.set(z.npc, e); }
         if (z.batch && z.batch > 1) e.batch = z.batch;
+        if (z.kind) e.kind = z.kind;
         e.chars.add(c);
         for (const it of z.items) {
           let ia = e.items.get(it.id);
@@ -84,6 +90,7 @@ export default function StoreView() {
       chars: [...e.chars],
       items: [...e.items.values()].sort((a, b) => a.id - b.id),
       batch: e.batch,
+      kind: e.kind,
     })).sort((a, b) => a.npc.localeCompare(b.npc));
   }, [online]);
 
@@ -96,17 +103,22 @@ export default function StoreView() {
   const inWpZone = useMemo(() => online.some((c) => c.zone != null && WAYPOINT_ZONES.has(c.zone)), [online]);
 
   // Store up to `amount` of the item across the holders (fleet pool), capped per holder.
-  const storeAmount = (npc: string, ia: ItemAgg, amount: number, batch?: number) => {
+  const storeAmount = (npc: string, ia: ItemAgg, amount: number, batch?: number, drop?: boolean) => {
     let remaining = snapAmt(amount, ia.total, batch);
     for (const h of ia.holders) {
       if (remaining <= 0) break;
       const n = Math.min(remaining, h.count);
-      if (h.c.conn != null && n > 0) storeRequest(h.c.conn, npc, ia.id, n);
+      if (h.c.conn != null && n > 0) storeRequest(h.c.conn, npc, ia.id, n, drop);
       remaining -= n;
     }
   };
+  // Drop Extra only applies to Rem's Tale at Monisette (the one item with a 255 storage cap).
+  const dropIt = (npc: string, id: number) => npc === 'Monisette' && dropExtra && isRemTale(id);
   const amtOf = (ia: ItemAgg, batch?: number) => snapAmt(amounts[`${ia.id}`] ?? ia.total, ia.total, batch);
-  const storeNpcAll = (n: NpcAgg) => { for (const ia of n.items) if (!isUse(ia.id)) storeAmount(n.npc, ia, ia.total, n.batch); };
+  const storeNpcAll = (n: NpcAgg) => { for (const ia of n.items) if (!isUse(ia.id)) storeAmount(n.npc, ia, ia.total, n.batch, dropIt(n.npc, ia.id)); };
+  // Cipher NPC: every character standing at it turns in all its held ciphers (the addon does the whole
+  // held set per character in one run).
+  const turnInCiphers = (n: NpcAgg) => { for (const c of n.chars) if (c.conn != null) cipherTurnIn(c.conn); };
   const stopAll = () => { for (const c of online) if (c.conn != null) storeStop(c.conn); };
 
   if (online.length === 0) {
@@ -159,7 +171,17 @@ export default function StoreView() {
               <Group key={n.npc} title={`${n.npc}`} right={
                 <span className="flex items-center gap-2 text-[11px]">
                   <span className="text-fg-4">{n.chars.length} char{n.chars.length === 1 ? '' : 's'} in zone</span>
-                  <button onClick={() => storeNpcAll(n)} className="le-tap font-semibold text-accent hover:text-accent-hover">Store All</button>
+                  {n.npc === 'Monisette' && (
+                    <label className="flex items-center gap-1.5 cursor-pointer select-none" title="When a Rem's Tale chapter is maxed at 255 stored, discard the surplus you can't store instead of leaving it in your bags.">
+                      <Toggle on={dropExtra} onChange={setDropExtra} />
+                      <span className="font-semibold text-fg-3">Drop Extra</span>
+                    </label>
+                  )}
+                  {n.kind === 'cipher'
+                    ? (() => { const total = n.items.reduce((s, ia) => s + ia.total, 0); return (
+                        <Button variant="primary" size="sm" disabled={total === 0} onClick={() => turnInCiphers(n)}>Turn In All{total > 0 ? ` (${fmt(total)})` : ''}</Button>
+                      ); })()
+                    : <Button variant="primary" size="sm" onClick={() => storeNpcAll(n)}>Store All</Button>}
                 </span>
               }>
                 {n.items.map((ia) => {
@@ -188,10 +210,12 @@ export default function StoreView() {
                           ) : 'none held'}
                         </div>
                       </div>
-                      {has ? (
+                      {n.kind === 'cipher' ? (
+                        <span className="shrink-0 text-[11px] font-bold tabular-nums text-fg-3">{held ? `×${fmt(ia.total)}` : 'none'}</span>
+                      ) : has ? (
                         <>
                           <Stepper value={amtOf(ia, batch)} min={batch ?? 1} max={maxStore} step={batch ?? 1} onChange={(v) => setAmounts((a) => ({ ...a, [`${ia.id}`]: v }))} className="shrink-0" />
-                          <button onClick={() => storeAmount(n.npc, ia, amtOf(ia, batch), batch)} className="le-tap shrink-0 px-3 py-1.5 text-[11px] font-bold rounded-md bg-accent text-on-accent hover:bg-accent-hover transition-colors">{isUse(ia.id) ? 'Use' : 'Store'}</button>
+                          <button onClick={() => storeAmount(n.npc, ia, amtOf(ia, batch), batch, dropIt(n.npc, ia.id))} className="le-tap shrink-0 px-3 py-1.5 text-[11px] font-bold rounded-md bg-accent text-on-accent hover:bg-accent-hover transition-colors">{isUse(ia.id) ? 'Use' : 'Store'}</button>
                         </>
                       ) : (
                         <span className="shrink-0 text-[10px] text-fg-4">none</span>

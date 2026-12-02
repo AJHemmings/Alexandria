@@ -1,16 +1,22 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { convertFileSrc } from '@tauri-apps/api/core';
 import { useBoxes, useKnownCharacters, useAvailableIcons, useDropIconMap, broadcastDropNow, dropClean, NOMAD_BAGS, nomadReachable, inTauri, type KnownChar } from './bridge';
 import { useDrop, setDrop } from './drop';
-import { Group, Row, Toggle, SearchInput } from './ui';
+import { Group, Row, Toggle, SearchInput, Segmented } from './ui';
 import { useSticky } from './sticky';
 import { useSettings } from './settings';
 import { useItemValues, getCachedValue } from './priceStore';
 import { useAnon } from './anonymize';
-import { Modal, Collapse } from './overlay';
+import { nameMatches, useItemNames, itemNameMatches, type ItemName } from './itemNames';
+import { Modal, Collapse, Popover } from './overlay';
+
+// Max add-item suggestions shown at once (the dropdown scrolls), with a "+1" sentinel to flag "more".
+const MAX_DROP_SUGGEST = 100;
 import { MOG_ONLY_BAGS } from './bagConstants';
 import TreasuryImportModal from './TreasuryImportModal';
+import DropListImportModal from './DropListImportModal';
+import { exportDropList } from './sellListShare';
 
 // Bags the cleanout pulls from (matches the addon do_retrieve list {1,9,2,4,5,6,7}). Carry
 // bags are always reachable; Safe/Storage/Locker/Safe 2 need a Mog House or Nomad Moogle.
@@ -49,6 +55,7 @@ export default function DropView() {
   const anon = useAnon();
   const [confirming, setConfirming] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [importingList, setImportingList] = useState(false);
   const [cleaning, setCleaning] = useState(false);
   const [reviewOpen, setReviewOpen] = useState(false);
   const [reviewChecked, setReviewChecked] = useState<Set<string>>(() => new Set());
@@ -131,21 +138,50 @@ export default function DropView() {
   }, [known]);
   const assetsAny = useMemo(() => known.find((c) => c.assets)?.assets, [known]);
   const [add, setAdd] = useState('');
-  const addItem = () => {
-    const n = add.trim();
+  const addWrap = useRef<HTMLDivElement | null>(null);
+  const allItems = useItemNames();
+  const addItem = (name = add) => {
+    const n = name.trim();
     if (n && !cfg.drop.some((x) => x.toLowerCase() === n.toLowerCase())) setDrop({ ...cfg, drop: [...cfg.drop, n] });
     setAdd('');
   };
+  // Typeahead over the full item-name DB (its `n` are the in-game shown/abbreviated names, which is what the
+  // addon matches inventory against), excluding names already on the list. Matches abbreviated + full names.
+  const suggestions = useMemo<ItemName[]>(() => {
+    const q = add.trim().toLowerCase();
+    if (!q) return [];
+    const out: ItemName[] = [];
+    for (const it of allItems) {
+      if (itemNameMatches(it.id, it.n, q) && !dropSet.has(it.n.toLowerCase())) { out.push(it); if (out.length > MAX_DROP_SUGGEST) break; }
+    }
+    return out;
+  }, [add, allItems, dropSet]);
   const removeItem = (name: string) => setDrop({ ...cfg, drop: cfg.drop.filter((x) => x !== name) });
   const [filter, setFilter] = useSticky('drop.filter', '');
-  const shown = useMemo(() => {
+  const [sortMode, setSortMode] = useSticky<'off' | 'name' | 'value'>('drop.sort', 'off');
+  const idForName = (name: string) => iconMap[name] ?? nameToId.get(name.toLowerCase());
+  const filtered = useMemo(() => {
     const q = filter.trim().toLowerCase();
-    return q ? cfg.drop.filter((n) => n.toLowerCase().includes(q)) : cfg.drop;
+    return q ? cfg.drop.filter((n) => nameMatches(n, q)) : cfg.drop;
   }, [cfg.drop, filter]);
   const world = useSettings().ahServer || known.find((c) => c.online)?.server;
-  const shownIds = useMemo(() => shown.map((name) => iconMap[name] ?? nameToId.get(name.toLowerCase())).filter((id): id is number => typeof id === 'number' && id > 0), [shown, iconMap, nameToId]);
-  const dropValues = useItemValues(world, shownIds);
-  const valuableCount = useMemo(() => shownIds.filter((id) => (dropValues.get(id)?.median ?? 0) >= DROP_VALUABLE).length, [shownIds, dropValues]);
+  // Value fetch is over the filtered set; sort order doesn't change which ids we need.
+  const filteredIds = useMemo(() => filtered.map((name) => idForName(name)).filter((id): id is number => typeof id === 'number' && id > 0), [filtered, iconMap, nameToId]);
+  const dropValues = useItemValues(world, filteredIds);
+  const valuableCount = useMemo(() => filteredIds.filter((id) => (dropValues.get(id)?.median ?? 0) >= DROP_VALUABLE).length, [filteredIds, dropValues]);
+  const shown = useMemo(() => {
+    if (sortMode === 'off') return filtered;
+    const arr = [...filtered];
+    if (sortMode === 'name') {
+      arr.sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+    } else {
+      // By value: highest median first so recently-changed / top-value items surface at the top; items with no
+      // known price sort last, then alphabetical as a tiebreak.
+      const val = (name: string) => { const id = idForName(name); return id != null ? (dropValues.get(id)?.median ?? 0) : 0; };
+      arr.sort((a, b) => (val(b) - val(a)) || a.toLowerCase().localeCompare(b.toLowerCase()));
+    }
+    return arr;
+  }, [filtered, sortMode, dropValues, iconMap, nameToId]);
 
   return (
     <div className="flex-1 min-h-0 overflow-y-auto p-4 flex flex-col gap-4">
@@ -192,19 +228,35 @@ export default function DropView() {
 
       <Group title="Drop List" right={
         <div className="flex items-center gap-2">
+          <button onClick={() => void exportDropList(cfg.drop)} disabled={cfg.drop.length === 0} title="Save your drop list to a file to share" className="le-tap px-2.5 py-1 text-[11px] font-semibold rounded-md border border-line bg-field text-fg-3 hover:text-fg hover:border-accent/40 disabled:opacity-40 transition-colors">Export</button>
+          <button onClick={() => setImportingList(true)} title="Merge a shared drop list into yours" className="le-tap px-2.5 py-1 text-[11px] font-semibold rounded-md border border-line bg-field text-fg-3 hover:text-fg hover:border-accent/40 transition-colors">Import</button>
           <button onClick={() => setImporting(true)} className="le-tap px-2.5 py-1 text-[11px] font-semibold rounded-md border border-line bg-field text-fg-3 hover:text-fg hover:border-accent/40 transition-colors">Import From Treasury</button>
           <span className="text-[11px] text-fg-4 tabular-nums">{filter.trim() ? `${shown.length}/${cfg.drop.length}` : cfg.drop.length}</span>
         </div>
       }>
-        <div className="flex items-center gap-2 mb-2.5">
-          <input
-            value={add}
-            onChange={(e) => setAdd(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter') addItem(); }}
-            placeholder="Add an item name…"
-            className="flex-1 min-w-0 bg-field border border-line rounded-md px-3 py-1.5 text-xs text-fg-2 placeholder-fg-4 outline-none focus:border-accent/50 transition-colors"
-          />
-          <button onClick={addItem} disabled={!add.trim()} className="shrink-0 px-3 py-1.5 text-[12px] font-semibold rounded-md border border-line bg-surface text-fg-2 hover:text-fg disabled:opacity-40 transition-colors">Add</button>
+        <div ref={addWrap} className="relative mb-2.5">
+          <div className="flex items-center gap-2">
+            <input
+              value={add}
+              onChange={(e) => setAdd(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') addItem(); }}
+              placeholder="Add an item name…"
+              className="flex-1 min-w-0 bg-field border border-line rounded-md px-3 py-1.5 text-xs text-fg-2 placeholder-fg-4 outline-none focus:border-accent/50 transition-colors"
+            />
+            <button onClick={() => addItem()} disabled={!add.trim()} className="shrink-0 px-3 py-1.5 text-[12px] font-semibold rounded-md border border-line bg-surface text-fg-2 hover:text-fg disabled:opacity-40 transition-colors">Add</button>
+          </div>
+          <Popover open={suggestions.length > 0} anchor={addWrap} className="rounded-lg border border-line bg-popover divide-y divide-line overflow-hidden max-h-64 overflow-y-auto shadow-2xl">
+            {suggestions.slice(0, MAX_DROP_SUGGEST).map((it) => (
+              <button key={it.id} onClick={() => addItem(it.n)} className="le-tap w-full flex items-center gap-2 px-3 py-1.5 text-left hover:bg-field transition-colors">
+                <Icon id={it.id} name={it.n} assets={assetsAny} />
+                <span className="flex-1 min-w-0 truncate text-[12px] text-fg-2">{it.n}</span>
+                <span className="shrink-0 text-[11px] font-semibold text-accent">Add</span>
+              </button>
+            ))}
+            {suggestions.length > MAX_DROP_SUGGEST && (
+              <div className="px-3 py-2 text-center text-[11px] text-fg-4">Keep typing to narrow the list.</div>
+            )}
+          </Popover>
         </div>
         {cfg.drop.length > 0 && (
           <button
@@ -223,6 +275,16 @@ export default function DropView() {
             placeholder="Filter list…"
             className="bg-field border border-line rounded-md px-3 py-1.5 text-xs text-fg-2 placeholder-fg-4 outline-none focus:border-accent/50 transition-colors"
           />
+        )}
+        {cfg.drop.length > 0 && (
+          <div className="mb-2.5">
+            <Segmented
+              full
+              value={sortMode}
+              onChange={(v) => setSortMode(v as 'off' | 'name' | 'value')}
+              options={[{ v: 'off', label: 'Unsorted' }, { v: 'name', label: 'Name' }, { v: 'value', label: 'Value' }]}
+            />
+          </div>
         )}
         <Collapse open={valuableCount > 0}>
           <div className="mb-2.5 px-3 py-2 rounded-md border border-red-500/40 bg-red-500/10 text-[11px] font-semibold text-red-300">
@@ -266,10 +328,11 @@ export default function DropView() {
       </Group>
 
       {importing && <TreasuryImportModal onClose={() => setImporting(false)} />}
+      {importingList && <DropListImportModal onClose={() => setImportingList(false)} />}
 
       {reviewOpen && (() => {
         const f = reviewFilter.trim().toLowerCase();
-        const list = f ? cfg.drop.filter((n) => n.toLowerCase().includes(f)) : cfg.drop;
+        const list = f ? cfg.drop.filter((n) => nameMatches(n, f)) : cfg.drop;
         const keep = reviewChecked.size;
         return (
           <Modal onClose={() => setReviewOpen(false)} panelClass="w-[min(94vw,520px)] max-h-[90vh]">

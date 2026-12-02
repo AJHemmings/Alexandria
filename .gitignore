@@ -21,3 +21,17 @@ scripts/
 devlog.txt
 Auctioneer-main
 SortieMeds/
+
+# Personal dev/live isolation tooling — a local testing setup for this project,
+# not proposed upstream, never committed
+src-tauri/tauri.dev.conf.json
+addon/AlexandriaDev/
+src-tauri/target-devbuild/
+
+# Local specs, plans and session notes, never committed
+docs/superpowers/
+*handover*.md
+*.session.md
+
+# Local git worktrees used for isolated feature/PR work
+.worktrees/

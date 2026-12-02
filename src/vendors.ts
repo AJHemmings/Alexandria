@@ -91,8 +91,16 @@ export function useVendorDone() {
   const activeKey = activeConns.join(',');
   const wasActive = useRef(false);
   const participants = useRef<Set<number>>(new Set());
+  const unfinished = useRef<Set<number>>(new Set());
   const timer = useRef<number | null>(null);
   useEffect(() => {
+    // As each participant goes idle, record whether it finished: only phase 'done' clears it; 'retry'/'failed'
+    // (Alexandria is still auto-retrying that character) leaves it unfinished.
+    for (const c of getKnownCharacters()) {
+      if (c.conn == null || !participants.current.has(c.conn) || c.pvendor?.active) continue;
+      if (c.pvendor?.phase === 'done') unfinished.current.delete(c.conn);
+      else unfinished.current.add(c.conn);
+    }
     if (activeConns.length > 0) {
       wasActive.current = true;
       for (const c of activeConns) participants.current.add(c);
@@ -103,11 +111,15 @@ export function useVendorDone() {
         if (!wasActive.current) return;
         wasActive.current = false;
         const n = participants.current.size;
+        const leftN = unfinished.current.size;
         participants.current = new Set();
+        unfinished.current = new Set();
         for (const c of getKnownCharacters()) {
-          if (c.online && c.conn != null) axEcho(c.conn, `[Alexandria] Vendor restock complete on all ${n} character${n === 1 ? '' : 's'}.`);
+          if (!(c.online && c.conn != null)) continue;
+          if (leftN === 0) axEcho(c.conn, `[Alexandria] Vendor restock complete on all ${n} character${n === 1 ? '' : 's'}.`);
+          else axEcho(c.conn, `[Alexandria] Vendor restock: ${n - leftN}/${n} done; still retrying ${leftN}.`);
         }
-      }, 3000);
+      }, 6000); // > the addon's 5s retry cooldown, so a self-healing retry re-activates before we summarize
     }
   }, [activeKey]);
 }

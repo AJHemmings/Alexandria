@@ -3,17 +3,18 @@ import { AnimatePresence, motion } from 'motion/react';
 import { Tip } from './ui';
 import { openExternal } from './bridge';
 import { useSettings } from './settings';
+import { useActiveReforgeCount } from './reforgeProgress';
 
 const DISCORD_URL = 'https://discord.com/invite/vSgYvdh8gT';
 
 export type Section =
   | 'inventory' | 'library' | 'recent' | 'watch' | 'drop' | 'dupe' | 'keyitems' | 'currency' | 'trade'
-  | 'pool' | 'lotlist' | 'passlist' | 'pricelist'
+  | 'pool' | 'lotlist' | 'passlist' | 'pricelist' | 'alertlist'
   | 'shop' | 'selllist' | 'resupply' | 'vendors' | 'auction' | 'bazaar' | 'delivery' | 'sparks' | 'networth'
-  | 'organize' | 'sequences' | 'commands' | 'store' | 'tags'
-  | 'slips' | 'ambuscade' | 'skirmish' | 'reive' | 'geasfete'
+  | 'organize' | 'sequences' | 'commands' | 'store' | 'tags' | 'ambuscaderewards'
+  | 'slips' | 'ambuscade' | 'skirmish' | 'reive' | 'geasfete' | 'reforge' | 'unity'
   | 'gearsets'
-  | 'settings';
+  | 'settings' | 'setchars' | 'setcommands' | 'setnotify' | 'setupdates';
 
 const S = { fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const };
 
@@ -22,6 +23,7 @@ const passIcon = (<svg viewBox="0 0 24 24" {...S}><circle cx="12" cy="12" r="9" 
 const cape = (<svg viewBox="0 0 24 24" {...S}><path d="M9.5 4.5a2.5 2.5 0 0 0 5 0" /><path d="M9.5 4.5C6.5 6.5 5 13 5 21l3.5-2 3.5 2 3.5-2 3.5 2c0-8-1.5-14.5-4.5-16.5" /></svg>);
 const armor = (<svg viewBox="0 0 24 24" {...S}><path d="M4 6l4-3 4 2 4-2 4 3-1 6c-.5 3-3 5.5-7 7-4-1.5-6.5-4-7-7z" /><path d="M12 5v15" /><path d="M5 9h14" /></svg>);
 const sword = (<svg viewBox="0 0 24 24" {...S}><path d="M14.5 17.5 L3 6 L3 3 L6 3 L17.5 14.5" /><path d="M13 19 L19 13" /><path d="M16 16 L20 20" /><path d="M19 21 L21 19" /></svg>);
+const hammer = (<svg viewBox="0 0 24 24" {...S}><path d="m15 12-8.5 8.5a2.12 2.12 0 1 1-3-3L12 9" /><path d="M17.64 15 22 10.64" /><path d="m20.91 11.7-1.25-1.25c-.6-.6-.93-1.4-.93-2.25v-.86L16.01 4.6a5.56 5.56 0 0 0-3.94-1.64H9l.92.82A6.18 6.18 0 0 1 12 8.4v1.56l2 2h2.47l2.26 1.91" /></svg>);
 
 const ICONS: Record<Section, ReactElement> = {
   inventory: (<svg viewBox="0 0 24 24" {...S}><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M3 9h18" /><path d="M9 4v5" /><path d="M15 4v5" /></svg>),
@@ -37,6 +39,7 @@ const ICONS: Record<Section, ReactElement> = {
   lotlist:   rulesIcon,
   passlist:  passIcon,
   pricelist: (<svg viewBox="0 0 24 24" {...S}><rect x="3" y="9" width="12" height="12" rx="1.5" /><path d="M9 9V4.5A1.5 1.5 0 0 1 10.5 3h9A1.5 1.5 0 0 1 21 4.5v9a1.5 1.5 0 0 1-1.5 1.5H15" /></svg>),
+  alertlist: (<svg viewBox="0 0 24 24" {...S}><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" /><path d="M13.7 21a2 2 0 0 1-3.4 0" /></svg>),
   shop:      (<svg viewBox="0 0 24 24" {...S}><path d="M3 9 4.5 4h15L21 9" /><path d="M4 9h16v10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z" /><path d="M3 9a2.5 2.5 0 0 0 5 0 2.5 2.5 0 0 0 5 0 2.5 2.5 0 0 0 5 0 2.5 2.5 0 0 0 3 0" /><path d="M9 20v-5h6v5" /></svg>),
   auction:   (<svg viewBox="0 0 24 24" {...S}><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z" /><circle cx="7" cy="7" r="1.2" /></svg>),
   bazaar:    (<svg viewBox="0 0 24 24" {...S}><path d="M5 8h14l-1 4H6z" /><path d="M6 12v7h12v-7" /><path d="M9 8V5a3 3 0 0 1 6 0v3" /></svg>),
@@ -51,45 +54,59 @@ const ICONS: Record<Section, ReactElement> = {
   commands:  (<svg viewBox="0 0 24 24" {...S}><rect x="3" y="4" width="18" height="16" rx="2" /><path d="m7 9 3 3-3 3" /><path d="M13 15h4" /></svg>),
   store:     (<svg viewBox="0 0 24 24" {...S}><path d="M3 9 4.5 4h15L21 9" /><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9" /><path d="M9 13h6" /><path d="M9 17h6" /></svg>),
   tags:      (<svg viewBox="0 0 24 24" {...S}><path d="M20.59 13.41 13.42 20.58a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z" /><circle cx="7" cy="7" r="1.5" /></svg>),
+  ambuscaderewards: (<svg viewBox="0 0 24 24" {...S}><circle cx="12" cy="12" r="8" /><path d="M12 7v10" /><path d="M9 9.5c0-1.2 1.3-2 3-2s3 .8 3 2-1.3 2-3 2-3 .8-3 2 1.3 2 3 2 3-.8 3-2" /></svg>),
   slips:     (<svg viewBox="0 0 24 24" {...S}><path d="M3 5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /><path d="M15 3v5h5" /><path d="M8 13h8" /><path d="M8 17h5" /></svg>),
   ambuscade: cape,
   skirmish:  sword,
   reive:     cape,
   geasfete:  armor,
+  reforge:   hammer,
+  unity:     (<svg viewBox="0 0 24 24" {...S}><path d="M4 21V4" /><path d="M4 4c3-1.5 6 1.5 9 0s5-1.5 7 0v9c-2-1.5-4 1.5-7 0s-6-1.5-9 0" /></svg>),
   gearsets:  sword,
   settings:  (<svg viewBox="0 0 24 24" {...S}><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.9 1.2V21a2 2 0 1 1-4 0v-.1A1.7 1.7 0 0 0 7 19.4a1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0-1.2-2.9H1a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 2.6 7a1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H7a1.7 1.7 0 0 0 1-1.5V1a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 2.9 1.2l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V7a1.7 1.7 0 0 0 1.5 1H23a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" /></svg>),
+  setchars:  (<svg viewBox="0 0 24 24" {...S}><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="3" /><path d="M22 21v-2a4 4 0 0 0-3-3.87" /><path d="M16 3.13a4 4 0 0 1 0 7.75" /></svg>),
+  setcommands: (<svg viewBox="0 0 24 24" {...S}><path d="M4 6h10" /><path d="M14 12h6" /><path d="M4 18h6" /><circle cx="18" cy="6" r="2" /><circle cx="10" cy="12" r="2" /><circle cx="14" cy="18" r="2" /></svg>),
+  setnotify: (<svg viewBox="0 0 24 24" {...S}><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" /><path d="M13.7 21a2 2 0 0 1-3.4 0" /></svg>),
+  setupdates: (<svg viewBox="0 0 24 24" {...S}><path d="M21 12a9 9 0 1 1-3-6.7" /><path d="M21 4v5h-5" /></svg>),
 };
 
 const LABELS: Record<Section, string> = {
   inventory: 'Inventory', library: 'Library', recent: 'Recent Items', watch: 'Watch List', drop: 'Drop List', dupe: 'Consolidate', keyitems: 'Key Items',
-  currency: 'Currency', trade: 'Trade', pool: 'Pool', lotlist: 'Lot List', passlist: 'Pass List', pricelist: 'Price Display',
+  currency: 'Currency', trade: 'Trade', pool: 'Pool', lotlist: 'Lot List', passlist: 'Pass List', pricelist: 'Price Display', alertlist: 'Alerts',
   shop: 'Shop', selllist: 'Sell List', resupply: 'Curio', vendors: 'Vendors', auction: 'Auction', bazaar: 'Bazaar', delivery: 'Delivery', sparks: 'Sparks/Unity', networth: 'Net Worth',
-  organize: 'Organize', sequences: 'Sequences', commands: 'Commands', store: 'Storage NPC', tags: 'Tagging',
-  slips: 'Storage Slips', ambuscade: 'Ambuscade', skirmish: 'Skirmish', reive: 'Reive', geasfete: 'Geas Fete',
+  organize: 'Organize', sequences: 'Sequences', commands: 'Commands', store: 'Storage NPC', tags: 'Tagging', ambuscaderewards: 'Ambuscade Rewards',
+  slips: 'Storage Slips', ambuscade: 'Ambuscade', skirmish: 'Skirmish', reive: 'Reive', geasfete: 'Geas Fete', reforge: 'Reforge', unity: 'Unity',
   gearsets: 'Gearsets',
-  settings: 'Settings',
+  settings: 'Appearance',
+  setchars: 'Characters', setcommands: 'Behavior', setnotify: 'Notifications & Chat', setupdates: 'Updates & Other',
 };
 
-const EXPERIMENTAL: Partial<Record<Section, boolean>> = { bazaar: true, ambuscade: true, reive: true, skirmish: true, geasfete: true, store: true, sparks: true };
-const TOGGLE_EXPERIMENTAL = new Set<Section>(['ambuscade', 'reive', 'skirmish', 'geasfete', 'store', 'bazaar', 'sparks']);
+const EXPERIMENTAL: Partial<Record<Section, boolean>> = { bazaar: true, ambuscade: true, reive: true, skirmish: true, geasfete: true, store: true, sparks: true, ambuscaderewards: true, reforge: true, unity: true };
+const TOGGLE_EXPERIMENTAL = new Set<Section>(['ambuscade', 'reive', 'skirmish', 'geasfete', 'store', 'bazaar', 'sparks', 'ambuscaderewards', 'reforge', 'unity']);
 
 const GROUP_ICON = {
   market: (<svg viewBox="0 0 24 24" {...S}><path d="M6 8h12l-1 12H7z" /><path d="M9 8a3 3 0 0 1 6 0" /></svg>),
   tools:  (<svg viewBox="0 0 24 24" {...S}><path d="M5 21v-6" /><path d="M5 11V3" /><path d="M12 21v-9" /><path d="M12 8V3" /><path d="M19 21v-4" /><path d="M19 13V3" /><path d="M2 15h6" /><path d="M9 8h6" /><path d="M16 17h6" /></svg>),
 };
 
+// Gearsets is still in development: hidden from release builds. Flip back to true to re-enable the tab +
+// its pop-out window (the feature code is intact, just not surfaced).
 export const GEARSETS_ENABLED = false;
 
 type NavGroup = { id: string; label: string; icon: ReactElement; primary?: Section; children: Section[] };
 const GROUPS: NavGroup[] = [
   { id: 'inventory', label: 'Inventory', icon: ICONS.inventory, primary: 'inventory', children: ['recent', 'keyitems', 'currency', 'watch', 'drop', 'selllist'] },
   { id: 'library', label: 'Library', icon: ICONS.library, primary: 'library', children: [] },
-  { id: 'pool', label: 'Pool', icon: ICONS.pool, primary: 'pool', children: ['lotlist', 'passlist', 'pricelist'] },
+  { id: 'pool', label: 'Pool', icon: ICONS.pool, primary: 'pool', children: ['lotlist', 'passlist', 'pricelist', 'alertlist'] },
   { id: 'market', label: 'Market', icon: GROUP_ICON.market, primary: 'auction', children: ['delivery', 'bazaar', 'shop', 'networth'] },
-  { id: 'tools', label: 'Tools', icon: GROUP_ICON.tools, primary: 'organize', children: ['tags', 'dupe', 'store', 'slips', 'resupply', 'vendors', 'sparks'] },
-  { id: 'augment', label: 'Augment', icon: armor, primary: 'ambuscade', children: ['reive', 'skirmish', 'geasfete'] },
+  { id: 'tools', label: 'Tools', icon: GROUP_ICON.tools, primary: 'organize', children: ['tags', 'dupe', 'store', 'slips', 'resupply', 'vendors', 'sparks', 'ambuscaderewards'] },
+  { id: 'augment', label: 'Augment', icon: armor, primary: 'ambuscade', children: ['reive', 'skirmish', 'geasfete', 'reforge', 'unity'] },
   { id: 'gearsets', label: 'Gearsets', icon: ICONS.gearsets, primary: 'gearsets', children: [] },
 ];
+
+// Settings lives in the bottom rail as a flyout (opens upward). Its primary 'settings' section is the
+// Appearance page; the rest are its own sub-pages.
+const SETTINGS_GROUP: NavGroup = { id: 'settings', label: 'Settings', icon: ICONS.settings, primary: 'settings', children: ['setchars', 'setcommands', 'setnotify', 'setupdates'] };
 
 const railBtn = 'le-tap group relative w-[60px] h-[58px] @max-[460px]:w-11 @max-[460px]:h-11 rounded-xl flex flex-col items-center justify-center gap-1 transition-colors';
 
@@ -104,7 +121,7 @@ function RailButton({ id, label, icon, active, onSelect }: { id: Section; label:
   );
 }
 
-function GroupItem({ group, active, onSelect }: { group: NavGroup; active: Section; onSelect: (s: Section) => void }) {
+function GroupItem({ group, active, onSelect, badge = 0, up = false }: { group: NavGroup; active: Section; onSelect: (s: Section) => void; badge?: number; up?: boolean }) {
   const exp = useSettings().experimentalFeatures;
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement | null>(null);
@@ -133,13 +150,14 @@ function GroupItem({ group, active, onSelect }: { group: NavGroup; active: Secti
         {groupActive && <motion.span layoutId="nav-active" className="absolute inset-0 rounded-xl bg-[var(--color-nav-active)]" transition={{ duration: 0.25, ease: [0.22, 1, 0.36, 1] }} />}
         <span className="relative z-[1] w-5 h-5">{group.icon}</span>
         <span className="relative z-[1] text-[10px] font-semibold tracking-wide @max-[460px]:hidden">{group.label}</span>
+        {badge > 0 && <span className="absolute top-1 right-1.5 z-[2] min-w-[15px] h-[15px] px-1 rounded-full bg-accent text-on-accent text-[9px] font-extrabold grid place-items-center tabular-nums" style={{ boxShadow: '0 0 0 2px var(--color-bg)' }}>{badge}</span>}
       </button>
       <AnimatePresence>
         {open && (
           <motion.div
             initial={{ opacity: 0, x: -6 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -6 }}
             transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
-            className="absolute left-full top-0 ml-2 z-50 min-w-[208px] rounded-xl border border-line bg-popover shadow-xl p-2 flex flex-col gap-1"
+            className={`absolute left-full ${up ? 'bottom-0' : 'top-0'} ml-2 z-50 min-w-[208px] rounded-xl border border-line bg-popover shadow-xl p-2 flex flex-col gap-1`}
           >
             <div className="px-3 py-1.5 text-[11px] font-bold uppercase tracking-wide text-fg-4">{group.label}</div>
             {(group.primary ? [group.primary, ...kids] : kids).map((s) => (
@@ -155,15 +173,19 @@ function GroupItem({ group, active, onSelect }: { group: NavGroup; active: Secti
   );
 }
 
-export default function NavRail({ active, onSelect }: { active: Section; onSelect: (s: Section) => void }) {
+export default function NavRail({ active, onSelect, gearsetOpen }: { active: Section; onSelect: (s: Section) => void; gearsetOpen?: boolean }) {
+  const rfCount = useActiveReforgeCount();
+  // Gearsets is a pop-out window, not a main view: highlight it whenever that window is open, regardless of
+  // which main section is showing.
+  const isActive = (s: Section) => active === s || (s === 'gearsets' && !!gearsetOpen);
   return (
     <nav className="bg-nav relative z-40 w-[76px] @max-[460px]:w-14 shrink-0 h-full flex flex-col items-center gap-1 py-3 border-r border-line">
       {GROUPS.filter((g) => GEARSETS_ENABLED || g.id !== 'gearsets').map((g) => (g.children.length === 0 && g.primary
-        ? <RailButton key={g.id} id={g.primary} label={g.label} icon={g.icon} active={active === g.primary} onSelect={onSelect} />
-        : <GroupItem key={g.id} group={g} active={active} onSelect={onSelect} />))}
+        ? <RailButton key={g.id} id={g.primary} label={g.label} icon={g.icon} active={isActive(g.primary)} onSelect={onSelect} />
+        : <GroupItem key={g.id} group={g} active={active} onSelect={onSelect} badge={g.id === 'augment' ? rfCount : 0} />))}
 
       <div className="mt-auto w-full flex flex-col items-center gap-1 pt-1 border-t border-line">
-        <RailButton id="settings" label={LABELS.settings} icon={ICONS.settings} active={active === 'settings'} onSelect={onSelect} />
+        <GroupItem group={SETTINGS_GROUP} active={active} onSelect={onSelect} up />
         <button
           onClick={() => openExternal(DISCORD_URL)}
           aria-label="Discord"

@@ -85,9 +85,9 @@ for i = 0x000, 0x0FF do
 end
 
 --[[
-3072 bytes per icon
-640 bytes for stats, string table, etc.
-2432 bytes for pixel data
+5120 bytes (0x1400) per item record. The client used to use 3072, and older copies of this file still do
+the icon starts 0x2BD into the record: 1024 bytes of palette, then 1024 bytes of pixel indices
+every item DAT is exactly (ids in its range) * 0x1400 bytes, which is how the size was confirmed
 --]]
 
 local item_dat_map = {
@@ -109,7 +109,7 @@ local item_by_id = function (id, output_path)
     local icon_file = open_dat(dat_stats)
     
     local id_offset = dat_stats.min + dat_stats.offset
-    icon_file:seek('set', (id - id_offset) * 0xC00 + 0x2BD)
+    icon_file:seek('set', (id - id_offset) * 0x1400 + 0x2BD)
     local data = icon_file:read(0x800)
 
     bmp = convert_item_icon_to_bmp(data)

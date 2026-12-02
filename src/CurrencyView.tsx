@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useKnownCharacters, broadcastCurrency, type KnownChar } from './bridge';
 import { Segmented, Select } from './ui';
@@ -8,6 +8,7 @@ import { useCharScope, CharScopeBar } from './CharScope';
 import { Collapse } from './overlay';
 import { relTime, useNowTick } from './reltime';
 import { useAnon } from './anonymize';
+import { nameMatches } from './itemNames';
 
 const fmt = (v: number | null) => (v == null ? '·' : v.toLocaleString());
 const fmtRemain = (ms: number) => {
@@ -29,6 +30,10 @@ function Star({ on, onClick }: { on: boolean; onClick: () => void }) {
   );
 }
 
+// Skip layout/paint for off-screen currency rows so a long list can't flood the WebView2 GPU compositor on a
+// weak/integrated adapter. Applied to the row header (the always-present element), not the framer wrapper.
+const CURRENCY_ROW_CV: CSSProperties = { contentVisibility: 'auto', containIntrinsicSize: 'auto 30px' };
+
 export default function CurrencyView() {
   const known = useKnownCharacters();
   const anon = useAnon();
@@ -47,11 +52,13 @@ export default function CurrencyView() {
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const toggleExpand = (name: string) => setExpanded((prev) => { const next = new Set(prev); if (next.has(name)) next.delete(name); else next.add(name); return next; });
 
+  // Every registered character, online first. Offline ones show their last-synced currency (or blank until they
+  // first connect); nothing is hidden just because a character is logged out.
   const chars = useMemo<KnownChar[]>(
-    () => known.filter((c) => c.online || c.cur).sort((a, b) => (a.online === b.online ? a.name.localeCompare(b.name) : a.online ? -1 : 1)),
+    () => [...known].sort((a, b) => (a.online === b.online ? a.name.localeCompare(b.name) : a.online ? -1 : 1)),
     [known],
   );
-  const { scoped, exSet, toggle, reset } = useCharScope('cur.scope', chars);
+  const { scoped, exSet, toggle, reset, none } = useCharScope('cur.scope', chars);
 
   const valueFor = (c: KnownChar, name: string): number | null => {
     if (!c.cur) return null;
@@ -68,7 +75,7 @@ export default function CurrencyView() {
       .map((name) => ({ name, total: scoped.reduce((s, c) => s + (valueFor(c, name) ?? 0), 0) }))
       .filter((r) => r.total > 0);
     const q = query.trim().toLowerCase();
-    let filtered = q ? built.filter((r) => r.name.toLowerCase().includes(q)) : built;
+    let filtered = q ? built.filter((r) => nameMatches(r.name, q)) : built;
     if (starredOnly) filtered = filtered.filter((r) => starSet.has(r.name));
     filtered.sort((a, b) => {
       if (a.name === 'Gil') return -1;
@@ -182,6 +189,7 @@ export default function CurrencyView() {
             exSet={exSet}
             toggle={toggle}
             reset={reset}
+            none={none}
             accessory={lastSync ? (
               <span className="shrink-0 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-field border border-line text-[10px] font-semibold text-fg-3" title="Last time currency was refreshed">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-400/80" />
@@ -238,7 +246,8 @@ export default function CurrencyView() {
                       tabIndex={0}
                       aria-expanded={open}
                       onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleExpand(name); } }}
-                      className="le-tap group flex items-center gap-2 px-3 py-1.5 hover:bg-field/40 transition-colors cursor-pointer"
+                      className="group flex items-center gap-2 px-3 py-1.5 hover:bg-field/40 transition-colors cursor-pointer"
+                      style={CURRENCY_ROW_CV}
                     >
                       <Star on={starSet.has(name)} onClick={() => toggleStar(name)} />
                       <span className="flex-1 min-w-0 truncate text-[12px] text-fg-2 font-medium">{name}</span>

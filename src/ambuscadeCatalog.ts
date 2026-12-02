@@ -1,0 +1,98 @@
+export interface AmbuscadeItem {
+  name: string;
+  hmCost?: number;
+  hmLimit?: number;
+  galCost?: number;
+  galLimit?: number;
+}
+
+export interface AmbuscadeMilestone {
+  name: string;
+  threshold: number;
+}
+
+export const AMBUSCADE_ITEMS: AmbuscadeItem[] = [
+  { name: '1 Byne Bill', hmCost: 20, hmLimit: 150, galCost: 20, galLimit: 90 },
+  { name: '100 Byne Bill', hmCost: 2000, hmLimit: 2 },
+  { name: 'Ordelle Bronzepiece', hmCost: 20, hmLimit: 150, galCost: 20, galLimit: 90 },
+  { name: 'Montiont Silverpiece', hmCost: 2000, hmLimit: 2 },
+  { name: 'Tukuku Whiteshell', hmCost: 20, hmLimit: 150, galCost: 20, galLimit: 90 },
+  { name: 'Lungo-Nango Jadeshell', hmCost: 2000, hmLimit: 2 },
+  { name: 'Umbral Marrow', hmCost: 30000, hmLimit: 2, galCost: 30000, galLimit: 1 },
+  { name: 'Pluton', hmCost: 50, hmLimit: 500, galCost: 50, galLimit: 125 },
+  { name: 'Alexandrite', hmCost: 15, hmLimit: 1750, galCost: 15, galLimit: 450 },
+  { name: "Mulcibar's Scoria", hmCost: 50000, hmLimit: 1, galCost: 50000, galLimit: 1 },
+  { name: 'High-Purity Bayld', hmCost: 35, hmLimit: 750, galCost: 35, galLimit: 190 },
+  { name: 'Beitetsu', hmCost: 50, hmLimit: 500, galCost: 50, galLimit: 125 },
+  { name: 'Heavy Metal Plate', hmCost: 200, hmLimit: 100, galCost: 200, galLimit: 25 },
+  { name: 'Riftdross', hmCost: 1500, hmLimit: 3, galCost: 1500, galLimit: 1 },
+  { name: 'Riftcinder', hmCost: 1500, hmLimit: 3, galCost: 1500, galLimit: 1 },
+  { name: 'Riftborn Boulder', hmCost: 50, hmLimit: 500, galCost: 50, galLimit: 125 },
+  { name: 'Abdhaljs Thread', hmCost: 100, hmLimit: 40, galCost: 100, galLimit: 20 },
+  { name: 'Abdhaljs Dust', hmCost: 100, hmLimit: 40, galCost: 100, galLimit: 20 },
+  { name: 'Abdhaljs Sap', hmCost: 200, hmLimit: 20, galCost: 200, galLimit: 10 },
+  { name: 'Abdhaljs Dye', hmCost: 800, hmLimit: 15, galCost: 800, galLimit: 5 },
+  { name: 'Abdhaljs Resin', hmCost: 1500, hmLimit: 10, galCost: 1500, galLimit: 5 },
+  { name: 'Abdhaljs Needle', galCost: 1000, galLimit: 2 },
+  { name: 'Abdhaljs Metal', hmCost: 100, hmLimit: 125, galCost: 300, galLimit: 375 },
+  { name: 'Abdhaljs Fiber', hmCost: 100, hmLimit: 125, galCost: 300, galLimit: 375 },
+  { name: 'Abdhaljs Nugget', hmCost: 300, hmLimit: 10, galCost: 900, galLimit: 5 },
+  { name: 'Abdhaljs Gem', hmCost: 500, hmLimit: 10, galCost: 1500, galLimit: 5 },
+  { name: 'Abdhaljs Anima', hmCost: 800, hmLimit: 10, galCost: 2400, galLimit: 5 },
+  { name: 'Abdhaljs Matter', hmCost: 1200, hmLimit: 10, galCost: 3600, galLimit: 5 },
+  { name: 'Ambuscade Voucher: Back', hmCost: 500, hmLimit: 3 },
+  { name: 'Ambuscade Chit: Ring', hmCost: 1000, hmLimit: 9 },
+  { name: 'Ambuscade Voucher: Weapon', hmCost: 2000, hmLimit: 1, galCost: 6000, galLimit: 1 },
+  { name: 'Ambuscade Chit: Footgear', hmCost: 100, hmLimit: 9 },
+  { name: 'Ambuscade Chit: Handgear', hmCost: 150, hmLimit: 9 },
+  { name: 'Ambuscade Chit: Headgear', hmCost: 250, hmLimit: 9 },
+  { name: 'Ambuscade Chit: Leggear', hmCost: 400, hmLimit: 9 },
+  { name: 'Ambuscade Chit: Bodygear', hmCost: 600, hmLimit: 9 },
+  { name: 'Ambuscade Chit: Footgear +1', galCost: 300, galLimit: 10 },
+  { name: 'Ambuscade Chit: Handgear +1', galCost: 450, galLimit: 10 },
+  { name: 'Ambuscade Chit: Headgear +1', galCost: 750, galLimit: 10 },
+  { name: 'Ambuscade Chit: Leggear +1', galCost: 1200, galLimit: 10 },
+  { name: 'Ambuscade Chit: Bodygear +1', galCost: 1800, galLimit: 10 },
+  { name: "Rem's Tale Ch.1", hmCost: 100, hmLimit: 10 },
+  { name: "Rem's Tale Ch.2", hmCost: 100, hmLimit: 10 },
+  { name: "Rem's Tale Ch.3", hmCost: 100, hmLimit: 10 },
+  { name: "Rem's Tale Ch.4", hmCost: 100, hmLimit: 10 },
+  { name: "Rem's Tale Ch.5", hmCost: 100, hmLimit: 10 },
+  { name: "Rem's Tale Ch.6", hmCost: 300, hmLimit: 8 },
+  { name: "Rem's Tale Ch.7", hmCost: 300, hmLimit: 8 },
+  { name: "Rem's Tale Ch.8", hmCost: 300, hmLimit: 8 },
+  { name: "Rem's Tale Ch.9", hmCost: 300, hmLimit: 8 },
+  { name: "Rem's Tale Ch.10", hmCost: 300, hmLimit: 8 },
+];
+
+export const AMBUSCADE_MILESTONES: AmbuscadeMilestone[] = [
+  { name: 'Trust Magic Primer', threshold: 100 },
+  { name: 'Abdhaljs Seal', threshold: 100 },
+  { name: 'Ambuscade Chit: Footgear', threshold: 120 },
+  { name: 'Remedy x12', threshold: 150 },
+  { name: 'Ambuscade Chit: Handgear', threshold: 190 },
+  { name: 'Super Reraiser', threshold: 240 },
+  { name: 'Ambuscade Chit: Headgear', threshold: 300 },
+  { name: 'Caliber Ring', threshold: 370 },
+  { name: 'Ambuscade Chit: Leggear', threshold: 450 },
+  { name: 'Facility Ring', threshold: 540 },
+  { name: 'Ambuscade Chit: Bodygear', threshold: 640 },
+  { name: 'Ambuscade Voucher: Replica', threshold: 750 },
+  { name: 'Ambuscade Chit: Ring', threshold: 870 },
+  { name: 'Ambuscade Voucher: Weapon', threshold: 1000 },
+  { name: 'Abdhaljs Metal x5 (Tier 1)', threshold: 1100 },
+  { name: 'Abdhaljs Metal x5 (Tier 2)', threshold: 1900 },
+  { name: 'Abdhaljs Metal x5 (Tier 3)', threshold: 3800 },
+  { name: 'Abdhaljs Metal x5 (Tier 4)', threshold: 7200 },
+  { name: 'Abdhaljs Metal x5 (Tier 5)', threshold: 12500 },
+  { name: 'Abdhaljs Fiber x5 (Tier 1)', threshold: 1100 },
+  { name: 'Abdhaljs Fiber x5 (Tier 2)', threshold: 1900 },
+  { name: 'Abdhaljs Fiber x5 (Tier 3)', threshold: 3800 },
+  { name: 'Abdhaljs Fiber x5 (Tier 4)', threshold: 7200 },
+  { name: 'Abdhaljs Fiber x5 (Tier 5)', threshold: 12500 },
+  { name: 'Abdhaljs Nugget x5', threshold: 1400 },
+  { name: 'Abdhaljs Gem x5', threshold: 2700 },
+  { name: 'Abdhaljs Anima x5', threshold: 5300 },
+  { name: 'Abdhaljs Matter x5', threshold: 9600 },
+  { name: 'Special Gobbiedial Key', threshold: 16000 },
+];

@@ -1,7 +1,7 @@
 {
     "name":  "alexandria-desktop",
     "private":  true,
-    "version":  "0.0.22",
+    "version":  "0.0.39",
     "type":  "module",
     "scripts":  {
                     "dev":  "vite",
@@ -12,8 +12,9 @@
                     "build":  "tsc --noEmit \u0026\u0026 vite build",
                     "preview":  "vite preview",
                     "tauri":  "tauri",
-                    "tauri:dev":  "tauri dev",
-                    "tauri:build":  "tauri build"
+                    "tauri:dev":  "tauri dev --config src-tauri/tauri.dev.conf.json",
+                    "tauri:build":  "tauri build",
+                    "tauri:build:dev":  "tauri build --debug --config src-tauri/tauri.dev.conf.json"
                 },
     "dependencies":  {
                          "@tauri-apps/api":  "^2.11.0",

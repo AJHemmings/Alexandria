@@ -2,15 +2,18 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useKnownCharacters, useAvailableIcons, useBzBuy, bzOpen, bzApply, bzClose, bzMySync, bzScan, bzDeepScan, bzScanStop, bzBuy, nextBzBuy, bzRange, bzWatch, type MyBazaarItem, type BazaarSeller, type BazaarListing, type BazaarScan } from './bridge';
 import { IconInner } from './atlasIcon';
-import { Group, Segmented, SectionTabs, CharacterSelect, GilInput, Stepper, SearchInput } from './ui';
+import { Group, Segmented, SectionTabs, CharacterSelect, GilInput, Stepper, SearchInput, Button } from './ui';
 import { Crossfade, Modal, Collapse } from './overlay';
 import { useItemHover } from './ItemTooltip';
 import { useCart, addToCart, setCartQty, removeFromCart, clearCart, getCart, cartKey, type CartEntry } from './bzCart';
 import { useSticky, useStickyChar } from './sticky';
 import { useSettings } from './settings';
+import { useBazaarDelays, setBazaarDelays, BZ_DELAY_DEFAULTS, BZ_DELAY_FIELDS, type BazaarDelays, type Pace } from './bazaarDelays';
 import { OpCard } from './OpCard';
 import { useBzBlacklist, addBzBlacklist, removeBzBlacklist } from './bzBlacklist';
-import { itemNameMatches } from './itemNames';
+import { itemNameMatches, itemStack } from './itemNames';
+import { useItemValues, getCachedValue } from './priceStore';
+import { getMedianStack, toggleMedianStack, useMedianModeTick } from './medianMode';
 
 const SCAN_RANGE = 50;
 
@@ -41,11 +44,27 @@ function Check({ on, onClick }: { on: boolean; onClick: () => void }) {
   );
 }
 
-function MyBazaarPanel({ conn, items, assets, iconSet }: { conn: number; items: MyBazaarItem[]; assets?: string; iconSet: Set<number> }) {
+function MyBazaarPanel({ conn, items, server, assets, iconSet }: { conn: number; items: MyBazaarItem[]; server?: string; assets?: string; iconSet: Set<number> }) {
   const [prices, setPrices] = useState<Record<number, string>>({});
   const [sel, setSel] = useState<Set<number>>(new Set());
   const [bulkPrice, setBulkPrice] = useState('');
+  const [search, setSearch] = useSticky('bz.my.search', '');
   useEffect(() => { bzMySync(conn); }, [conn]);
+
+  // AH median per item, shown beside each price field so you can price competitively without leaving the
+  // tab. Bounded to your sellable stock (one bazaar's worth), so fetching them all is fine.
+  const values = useItemValues(server, items.map((it) => it.id));
+  const valuesStack = useItemValues(server, items.filter((it) => itemStack(it.id) > 1).map((it) => it.id), true);
+  useMedianModeTick(); // re-render this list when any per-item stack/single toggle lands
+  // Median for an item at the given stack mode (stack median is a real stacked-listing price, not single x N).
+  const medOf = (it: MyBazaarItem, stack: boolean) => (stack ? valuesStack : values).get(it.id)?.median ?? (server ? getCachedValue(server, it.id, stack)?.median : undefined);
+
+  // Filter the sellable inventory by item name (same fuzzy match the Browse tab uses). Selection and edited
+  // prices persist across filter changes; bulk Select acts on what's currently visible.
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return q ? items.filter((it) => itemNameMatches(it.id, it.n, q)) : items;
+  }, [items, search]);
 
   const setPrice = (slot: number, v: string) => setPrices((p) => ({ ...p, [slot]: v.replace(/[^0-9]/g, '') }));
   const priceOf = (it: MyBazaarItem) => (prices[it.slot] !== undefined ? prices[it.slot] : (it.listed ? String(it.price) : ''));
@@ -63,8 +82,8 @@ function MyBazaarPanel({ conn, items, assets, iconSet }: { conn: number; items: 
   };
 
   const toggle = (slot: number) => setSel((s) => { const n = new Set(s); if (n.has(slot)) n.delete(slot); else n.add(slot); return n; });
-  const allOn = items.length > 0 && sel.size === items.length;
-  const toggleAll = () => setSel(allOn ? new Set() : new Set(items.map((i) => i.slot)));
+  const allOn = filtered.length > 0 && filtered.every((i) => sel.has(i.slot));
+  const toggleAll = () => setSel((s) => { const n = new Set(s); if (allOn) filtered.forEach((i) => n.delete(i.slot)); else filtered.forEach((i) => n.add(i.slot)); return n; });
   const selSlots = items.filter((i) => sel.has(i.slot)).map((i) => i.slot);
 
   // Click+drag to paint a selection across rows (like the inventory grid). The first row sets the
@@ -105,6 +124,15 @@ function MyBazaarPanel({ conn, items, assets, iconSet }: { conn: number; items: 
         </div>
       </div>
       {items.length > 0 && (
+        <SearchInput
+          value={search}
+          onChange={setSearch}
+          wrap="mb-2"
+          placeholder="Filter your items"
+          className="w-full bg-field border border-line rounded-md px-2.5 py-1.5 text-xs text-fg-2 placeholder-fg-4 outline-none focus:border-accent/50"
+        />
+      )}
+      {items.length > 0 && (
         <div className="flex items-center gap-2 mb-2 px-3 py-2 rounded-lg bg-field border border-line">
           <Check on={allOn} onClick={toggleAll} />
           <span className="text-[11px] text-fg-3 w-16">{sel.size > 0 ? `${sel.size} picked` : 'Select'}</span>
@@ -121,9 +149,11 @@ function MyBazaarPanel({ conn, items, assets, iconSet }: { conn: number; items: 
       <div className="rounded-xl bg-surface border border-line divide-y divide-line">
         {items.length === 0 ? (
           <div className="text-[12px] text-fg-4 text-center py-8">No sellable items in your inventory.</div>
+        ) : filtered.length === 0 ? (
+          <div className="text-[12px] text-fg-4 text-center py-8">No items match your filter.</div>
         ) : (
           <AnimatePresence mode="popLayout" initial={false}>
-          {items.map((it) => (
+          {filtered.map((it) => (
             <motion.div
               key={it.slot}
               layout
@@ -138,14 +168,35 @@ function MyBazaarPanel({ conn, items, assets, iconSet }: { conn: number; items: 
             <div className="flex items-center gap-3 min-w-0 flex-1 cursor-pointer select-none" onPointerDown={(e) => { e.preventDefault(); startDrag(it.slot); }}>
               <Icon id={it.id} n={it.n} assets={assets} iconSet={iconSet} />
               <div className="min-w-0 flex-1">
+                {it.listed && <span className="block text-[9px] font-bold uppercase tracking-wide text-amber-300 leading-none mb-0.5">Listed</span>}
                 <div className="flex items-center gap-2">
                   <span className="text-[13px] font-semibold text-fg truncate">{it.n}</span>
                   {it.count > 1 && <span className="shrink-0 text-[10px] font-bold tabular-nums px-1.5 py-0.5 rounded bg-field text-fg-3">×{it.count}</span>}
-                  {it.listed && <span className="shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300">listed</span>}
                 </div>
               </div>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
+              {(() => {
+                const stackable = itemStack(it.id) > 1;
+                const stk = stackable && getMedianStack(it.id);
+                const md = medOf(it, stk);
+                if (md == null) return null;
+                return (
+                  <button
+                    onClick={() => {
+                      const next = stackable && !getMedianStack(it.id);
+                      if (stackable) toggleMedianStack(it.id);
+                      const val = medOf(it, next) ?? md;
+                      setPrice(it.slot, String(val));
+                    }}
+                    title={stackable ? 'Toggle stack/single median and fill the price' : 'Use the AH median'}
+                    className="le-tap shrink-0 flex flex-col items-end leading-tight hover:opacity-80 transition-opacity"
+                  >
+                    <span className="text-[9px] font-bold uppercase tracking-wide text-fg-4">Median{stackable ? (stk ? ' · Stack' : ' · Each') : ''}</span>
+                    <span className="text-[12.5px] font-semibold tabular-nums text-yellow-300">{md.toLocaleString()}</span>
+                  </button>
+                );
+              })()}
               <GilInput
                 value={priceOf(it)}
                 onChange={(d) => setPrice(it.slot, d)}
@@ -257,7 +308,7 @@ function BuyModal({ conn, row, gil, assets, iconSet, onClose }: { conn: number; 
           <div className="text-[13px] text-fg-2">
             Buy <span className="font-extrabold text-accent">{qty}{row.qty > 1 ? ` of ${row.qty}` : ''}</span> for <span className={`font-extrabold tabular-nums ${afford ? 'text-amber-300' : 'text-red-300'}`}>{fmtGil(total)} gil</span>?
           </div>
-          {!afford && <div className="text-[11px] text-red-300">Not enough gil — you have {fmtGil(gil)}.</div>}
+          {!afford && <div className="text-[11px] text-red-300">Not enough gil. You have {fmtGil(gil)}.</div>}
           {note && <div className="text-[11px] text-amber-300">{note}</div>}
 
           <div className="flex items-center gap-2 pt-1">
@@ -269,7 +320,7 @@ function BuyModal({ conn, row, gil, assets, iconSet, onClose }: { conn: number; 
               {inCart ? 'Update List' : 'Add to List'}
             </button>
             <button
-              onClick={() => { bzBuy(conn, { sellerid: row.sellerId, sellerindex: row.sellerIndex, bidx: row.bidx, id: row.id, price: row.price, qty }); close(); }}
+              onClick={() => { bzBuy(conn, { sellerid: row.sellerId, sellerindex: row.sellerIndex, items: [{ bidx: row.bidx, id: row.id, price: row.price, qty }] }); close(); }}
               disabled={!afford}
               className="le-tap ml-auto px-4 py-2 text-[12px] font-bold rounded-md bg-accent text-on-accent enabled:hover:bg-accent-hover disabled:opacity-40 transition-colors"
             >
@@ -303,11 +354,26 @@ function CartModal({ conn, gil, assets, iconSet, onClose }: { conn: number; gil:
     const st: Record<string, ProcStatus> = {};
     entries.forEach((e) => { st[e.key] = 'pending'; });
     setStatus({ ...st });
+    // Group the cart by seller so every item wanted from one bazaar is bought in a single visit (one
+    // examine -> browse -> buy each item -> leave), instead of cycling the full sequence per item.
+    const groups = new Map<string, typeof entries>();
     for (const e of entries) {
-      st[e.key] = 'buying'; setStatus({ ...st });
-      bzBuy(conn, { sellerid: e.sellerId, sellerindex: e.sellerIndex, bidx: e.bidx, id: e.id, price: e.price, qty: e.qty });
-      const res = await nextBzBuy();
-      st[e.key] = res?.ok ? 'done' : 'failed'; setStatus({ ...st });
+      const k = `${e.sellerId}:${e.sellerIndex}`;
+      const g = groups.get(k); if (g) g.push(e); else groups.set(k, [e]);
+    }
+    for (const group of groups.values()) {
+      group.forEach((e) => { st[e.key] = 'buying'; }); setStatus({ ...st });
+      bzBuy(conn, { sellerid: group[0].sellerId, sellerindex: group[0].sellerIndex, items: group.map((e) => ({ bidx: e.bidx, id: e.id, price: e.price, qty: e.qty })) });
+      // The addon emits exactly one result frame per queued item (matched by bidx); collect them all.
+      let remaining = group.length;
+      while (remaining > 0) {
+        const res = await nextBzBuy();
+        if (!res) { group.forEach((e) => { if (st[e.key] === 'buying') st[e.key] = 'failed'; }); break; }
+        const e = group.find((g) => g.bidx === res.bidx);
+        if (e) { st[e.key] = res.ok ? 'done' : 'failed'; setStatus({ ...st }); }
+        remaining -= 1;
+      }
+      setStatus({ ...st });
       await new Promise((r) => setTimeout(r, 450));
     }
     for (const e of entries) if (st[e.key] === 'done') removeFromCart(e.key);
@@ -326,8 +392,8 @@ function CartModal({ conn, gil, assets, iconSet, onClose }: { conn: number; gil:
             <span className="text-[11px] text-fg-4 tabular-nums">{cart.length} listing{cart.length === 1 ? '' : 's'} · {units} item{units === 1 ? '' : 's'}</span>
             {cart.length > 0 && !running && (
               <div className="ml-auto flex items-center gap-2.5">
-                <button onClick={maxAll} disabled={!canMaxAll} className="text-[11px] font-semibold text-accent enabled:hover:text-accent-hover disabled:opacity-40 disabled:cursor-default transition-colors">Max All</button>
-                <button onClick={() => { clearCart(); setStatus({}); setFinished(false); }} className="text-[11px] font-semibold text-fg-4 hover:text-red-300 transition-colors">Clear</button>
+                <Button variant="ghost" size="xs" onClick={maxAll} disabled={!canMaxAll}>Max All</Button>
+                <Button variant="ghost" size="xs" onClick={() => { clearCart(); setStatus({}); setFinished(false); }}>Clear</Button>
               </div>
             )}
           </div>
@@ -384,6 +450,51 @@ function CartModal({ conn, gil, assets, iconSet, onClose }: { conn: number; gil:
           </div>
         </div>
       )}
+    </Modal>
+  );
+}
+
+function DelaysModal({ onClose }: { onClose: () => void }) {
+  const current = useBazaarDelays();
+  const [d, setD] = useState<BazaarDelays>(current);
+  const setPace = (key: keyof BazaarDelays, part: 'base' | 'jitter', v: number) => setD((p) => ({ ...p, [key]: { ...(p[key] as Pace), [part]: v } }));
+  const Num = ({ v, on }: { v: number; on: (n: number) => void }) => (
+    <input type="number" min="0" step="0.1" value={v} onChange={(e) => on(Math.max(0, Number(e.target.value) || 0))}
+      className="w-16 bg-field border border-line rounded-md px-2 py-1 text-xs text-fg-2 outline-none focus:border-accent/50 tabular-nums" />
+  );
+  return (
+    <Modal onClose={onClose} panelClass="w-[min(94vw,460px)] max-h-[85vh]">
+      <div className="p-4 flex flex-col gap-3 min-h-0">
+        <div className="flex items-center gap-2">
+          <div className="text-[14px] font-bold text-fg">Bazaar Scan Delays</div>
+          <button onClick={() => setD({ ...BZ_DELAY_DEFAULTS })} className="ml-auto text-[11px] font-semibold text-accent hover:underline">Reset to defaults</button>
+        </div>
+        <div className="text-[11px] text-fg-4 leading-relaxed">Delays are all in seconds.</div>
+        <div className="flex flex-col gap-3 overflow-y-auto">
+          {BZ_DELAY_FIELDS.map((f) => {
+            const val = d[f.key];
+            return (
+              <div key={f.key} className="flex items-start gap-3">
+                <div className="min-w-0 flex-1">
+                  <div className="text-[12px] font-semibold text-fg-2">{f.label}</div>
+                  <div className="text-[10.5px] text-fg-4 leading-snug">{f.help}</div>
+                </div>
+                {f.pace ? (
+                  <div className="flex items-center gap-1 shrink-0">
+                    <Num v={(val as Pace).base} on={(n) => setPace(f.key, 'base', n)} />
+                    <span className="text-[10px] text-fg-4">+ up to</span>
+                    <Num v={(val as Pace).jitter} on={(n) => setPace(f.key, 'jitter', n)} />
+                  </div>
+                ) : <div className="shrink-0"><Num v={val as number} on={(n) => setD((p) => ({ ...p, [f.key]: n }))} /></div>}
+              </div>
+            );
+          })}
+        </div>
+        <div className="flex items-center gap-2 pt-1">
+          <button onClick={onClose} className="px-3 py-1.5 text-[12px] font-semibold rounded-md border border-line text-fg-3 hover:text-fg transition-colors">Cancel</button>
+          <button onClick={() => { setBazaarDelays(d); onClose(); }} className="ml-auto px-4 py-1.5 text-[12px] font-bold rounded-md bg-accent text-on-accent hover:bg-accent-hover transition-colors">Save</button>
+        </div>
+      </div>
     </Modal>
   );
 }
@@ -473,6 +584,7 @@ function BrowsePanel({ conn, sellers, listings, scan, mem, gil, assets, iconSet 
   const nearby = useMemo(() => sellers.filter((s) => !blocked.has(s.name.toLowerCase())), [sellers, blocked]);
   const sellerNames = useMemo(() => sellers.map((s) => s.name), [sellers]);
   const [blOpen, setBlOpen] = useState(false);
+  const [dlOpen, setDlOpen] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   useEffect(() => { if (!notice) return; const t = setTimeout(() => setNotice(null), 3500); return () => clearTimeout(t); }, [notice]);
 
@@ -544,6 +656,10 @@ function BrowsePanel({ conn, sellers, listings, scan, mem, gil, assets, iconSet 
             <svg viewBox="0 0 24 24" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round"><circle cx="12" cy="12" r="9" /><path d="M5.6 5.6l12.8 12.8" /></svg>
             Blacklist
             {blacklist.length > 0 && <span className="grid place-items-center min-w-[16px] h-4 px-1 rounded-full bg-red-400 text-[10px] font-extrabold tabular-nums text-[#2a0000]">{blacklist.length}</span>}
+          </button>
+          <button onClick={() => setDlOpen(true)} title="Scan pacing delays" className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-bold rounded-md border border-line-2 bg-field text-fg-2 hover:text-fg hover:border-accent/50 transition-colors">
+            <svg viewBox="0 0 24 24" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="9" /><path d="M12 7.5V12l3 2" /></svg>
+            Delays
           </button>
           <button onClick={() => bzScan(conn)} disabled={scanning || nearby.length === 0} title={nearby.length === 0 ? 'No bazaars nearby' : undefined} className="px-3 py-1.5 text-[12px] font-bold rounded-md bg-accent text-on-accent enabled:hover:bg-accent-hover disabled:opacity-40 transition-colors">Scan Nearby</button>
           {!mem && <button onClick={() => bzDeepScan(conn)} disabled={scanning} title="Check every nearby player for a bazaar" className="px-2.5 py-1.5 text-[11px] font-semibold rounded-md border border-line bg-field text-fg-3 hover:text-fg disabled:opacity-40 transition-colors">Deep Scan</button>}
@@ -633,6 +749,7 @@ function BrowsePanel({ conn, sellers, listings, scan, mem, gil, assets, iconSet 
       {buying && <BuyModal conn={conn} row={buying} gil={gil} assets={assets} iconSet={iconSet} onClose={() => setBuying(null)} />}
       {cartOpen && <CartModal conn={conn} gil={gil} assets={assets} iconSet={iconSet} onClose={() => setCartOpen(false)} />}
       {blOpen && <BlacklistModal sellerNames={sellerNames} onClose={() => setBlOpen(false)} />}
+      {dlOpen && <DelaysModal onClose={() => setDlOpen(false)} />}
     </>
   );
 }
@@ -647,6 +764,7 @@ export default function BazaarView() {
   const exp = useSettings().experimentalFeatures;
   const effTab = exp ? tab : 'my';
   const iconSet = useAvailableIcons();
+  const server = useSettings().ahServer || active?.server || online.find((k) => k.server)?.server;
 
   useEffect(() => {
     const c = active?.conn;
@@ -700,7 +818,7 @@ export default function BazaarView() {
       <div className="flex-1 min-h-0 overflow-y-auto p-4">
         {conn != null && (
           <Crossfade id={effTab}>{effTab === 'my'
-            ? <MyBazaarPanel conn={conn} items={active?.bzMy ?? []} assets={active?.assets} iconSet={iconSet} />
+            ? <MyBazaarPanel conn={conn} items={active?.bzMy ?? []} server={server} assets={active?.assets} iconSet={iconSet} />
             : <BrowsePanel conn={conn} sellers={active?.bzSellers ?? []} listings={active?.bzListings ?? {}} scan={active?.bzScan} mem={!!active?.bzMem} gil={active?.gil ?? 0} assets={active?.assets} iconSet={iconSet} />}</Crossfade>
         )}
       </div>

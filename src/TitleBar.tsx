@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { getVersion } from '@tauri-apps/api/app';
 import { Tip } from './ui';
+import { useIsDevBuild } from './bridge';
 
 const win = () => getCurrentWindow();
 const ONTOP_KEY = 'alexandria-ontop';
@@ -44,6 +45,7 @@ function PinButton() {
 
 export default function TitleBar() {
   const [version, setVersion] = useState('');
+  const isDev = useIsDevBuild();
   useEffect(() => { getVersion().then(setVersion).catch(() => {}); }, []);
   return (
     <header
@@ -53,7 +55,11 @@ export default function TitleBar() {
       <div className="flex items-center gap-2 pointer-events-none">
         <span className="w-[3px] h-3.5 rounded bg-accent" />
         <span className="text-[11px] font-extrabold tracking-[0.18em] text-accent">ALEXANDRIA</span>
-        <span className="text-[9px] font-extrabold tracking-[0.12em] text-amber-300 border border-amber-400/50 bg-amber-400/10 rounded px-1 py-px leading-none">BETA</span>
+        {isDev ? (
+          <span className="text-[9px] font-extrabold tracking-[0.12em] text-red-300 border border-red-500/50 bg-red-500/10 rounded px-1 py-px leading-none">DEV</span>
+        ) : (
+          <span className="text-[9px] font-extrabold tracking-[0.12em] text-amber-300 border border-amber-400/50 bg-amber-400/10 rounded px-1 py-px leading-none">BETA</span>
+        )}
         {version && <span className="text-[10px] text-fg-4 font-medium">v{version}</span>}
       </div>
       <div className="ml-auto flex items-center">

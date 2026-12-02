@@ -1,12 +1,55 @@
 import { listen } from '@tauri-apps/api/event';
 import { invoke } from '@tauri-apps/api/core';
 import { appLocalDataDir } from '@tauri-apps/api/path';
-import { useEffect, useMemo, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { logPriceSnapshot } from './priceStore';
 
 export const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
-export type InvItem = { s: number; id: number; c: number; n: string; u?: number; f?: number; ms?: number; aug?: string[]; bz?: number };
+// Whether this is a dev build, resolved once at startup by checking the running app's actual
+// productName: tauri.dev.conf.json overrides it to "Alexandria (Dev)"; a live build reports
+// "Alexandria". This is deliberately NOT keyed off Vite's import.meta.env.DEV — that flag only
+// reflects whether `vite`/`vite build` ran, which stays "production" even for a `tauri build
+// --debug --config tauri.dev.conf.json` bundled dev build. productName correctly tracks whichever
+// build actually passed --config, which is the same mechanism that isolates app-data via
+// `identifier` — so this is the one signal that's correct across every current and future build
+// variant, not just `npm run tauri:dev`.
+//
+// null = not yet resolved. On any error, defaults to `true` (assume dev) rather than `false`
+// (assume live) — every current consumer of this flag uses it to hide something (the updater,
+// a UI badge) in dev builds, so failing toward "hidden" is the safe direction. The opposite
+// failure (a real dev build wrongly believing it's live and showing/enabling the updater) is
+// exactly the risk this flag exists to prevent.
+let devBuildFlag: boolean | null = null;
+const devBuildSubs = new Set<() => void>();
+async function resolveDevBuildFlag() {
+  // Fails toward "live" here, the opposite of the catch branch below — safe only because
+  // updater.ts's own functions each independently no-op outside Tauri (checkForUpdate etc.
+  // all guard on `!inTauri`), so this flag being "wrong" outside Tauri can't actually enable
+  // a real update/install; it just leaves the Updates UI visible-but-inert.
+  if (!inTauri) { devBuildFlag = false; devBuildSubs.forEach((s) => s()); return; }
+  try {
+    const { getName } = await import('@tauri-apps/api/app');
+    devBuildFlag = (await getName()) !== 'Alexandria';
+  } catch {
+    devBuildFlag = true;
+  }
+  devBuildSubs.forEach((s) => s());
+}
+void resolveDevBuildFlag();
+
+// null while unresolved, then true (dev build) or false (live build). Callers should treat
+// `!== false` as "not confirmed live" (i.e. the safe/hidden branch) rather than checking
+// `=== true`, so the brief unresolved window and a dev build behave the same way.
+export function useIsDevBuild(): boolean | null {
+  return useSyncExternalStore(
+    (cb) => { devBuildSubs.add(cb); return () => devBuildSubs.delete(cb); },
+    () => devBuildFlag,
+    () => devBuildFlag,
+  );
+}
+
+export type InvItem = { s: number; id: number; c: number; n: string; u?: number; f?: number; ms?: number; aug?: string[]; bz?: number; lk?: number; ur?: number; ua?: number };
 export type InvBag = { b: string; id: number; max: number; used: number; items: InvItem[] };
 export type SelItem = InvItem & { bag: number };
 export type PoolItem = { i: number; id: number; n: string; ts: number; lotter: string | null; lot: number; mylot: number | null };
@@ -22,7 +65,9 @@ export type CurioScan = { active: boolean; opt: number; max: number; count: numb
 export type ResupplyProgress = { active: boolean; item: number; have: number; target: number; phase: string };
 export type UseProgress = { active: boolean; id: number; name: string; done: number; total: number };
 export type StoreNpcItem = { id: number; n: string; c: number };
-export type StoreNpc = { npc: string; items: StoreNpcItem[]; batch?: number };
+// kind 'cipher' = a trust-cipher NPC: items are turned in (learn trusts), not stored. The UI shows a
+// single "Turn In All" action instead of per-item store steppers.
+export type StoreNpc = { npc: string; items: StoreNpcItem[]; batch?: number; kind?: 'cipher' };
 
 // Nomad Moogle zones grant access to Safe / Safe 2 / Locker (and the Delivery Box),
 // the same way a Mog House does, except Storage which needs your actual residence.
@@ -41,13 +86,14 @@ export const nomadReachable = (char: { zone?: number; nomadNear?: boolean } | un
   !!char && (experimental ? inNomadZone(char.zone) : !!char.nomadNear);
 export type StoreProgress = { active: boolean; item: number; done: number; total: number; phase: string };
 export type OrgStep = { i: number; id: number; n: string; c: number; from: string; to: string };
+export type OrgOverflow = { id: number; n: string; c: number };
 export type CurrencyEntry = { n: string; v: number };
 export type Currency = { gil: number; list: CurrencyEntry[] };
 export type AhSlot = { s: number; st: string; id: number; n: string; c: number; p: number; ts: number };
 export type AhState = { atah: boolean; init: boolean; qn: number; slots: AhSlot[] };
 export type AhCatItem = { id: number; n: string; cat: string; lvl: number; il?: number; j: string[]; st: number; ac?: number };
 
-export type DboxSlot = { s: number; id: number; c: number; n: string; who: string; ts: number; gil?: boolean };
+export type DboxSlot = { s: number; id: number; c: number; n: string; who: string; ts: number; gil?: boolean; f?: number };
 export type DboxState = { in: DboxSlot[]; out: DboxSlot[] };
 export type DboxStatus = { busy: boolean; queue: number; kind: string; phase: string; note: string; cooldown?: number; opening?: boolean; loading?: boolean; open?: string };
 export type TradeStatus = { active: boolean; stage?: string; done?: number; total?: number; target?: string; result?: string };
@@ -57,8 +103,11 @@ export type ShopState = { items: ShopItem[] };
 
 export type NpcNear = { name: string | null; id?: number; index?: number };
 export type NpcLearn = { conn: number; npc: string; option: number; at: number };
+export type AmbCheck = { conn: number; used: number; at: number };
 
-export type AugState = { active: boolean; mode?: string; attempts?: number; total?: number; status?: string; results?: Record<string, number>; manual?: boolean; awaitDecision?: boolean; item?: string; id?: number; multi?: boolean; step?: number; stepCount?: number; augs?: string[] };
+export type AugState = { active: boolean; mode?: string; attempts?: number; total?: number; status?: string; results?: Record<string, number>; manual?: boolean; awaitDecision?: boolean; awaitStep?: boolean; item?: string; id?: number; multi?: boolean; step?: number; stepCount?: number; augs?: string[] };
+export type ReforgeState = { active: boolean; phase?: string; step?: number; steps?: number; status?: string; readyAt?: number; awaitStep?: boolean; timing?: string; output?: number; outputs?: number[]; paused?: { steps: number; npc: string } };
+export type UnityState = { active: boolean; phase?: string; status?: string; done?: number; want?: number; target?: number; pieceId?: number; mode?: string };
 export type AugInfo = { cape: string | null; augments?: string[] };
 
 export type BazaarSeller = { name: string; id: number; index: number; dist: number; inrange: boolean };
@@ -66,7 +115,7 @@ export type BazaarItem = { id: number; n: string; price: number; qty: number; ta
 export type BazaarListing = { seller: string; sellerId: number; sellerIndex: number; items: BazaarItem[]; at: number };
 export type MyBazaarItem = { slot: number; id: number; n: string; count: number; listed: boolean; price: number };
 export type BazaarScan = { active: boolean; total: number; done: number; current?: string };
-export type BazaarBuyResult = { conn: number; ok: boolean; name: string; reason: string; at: number };
+export type BazaarBuyResult = { conn: number; ok: boolean; name: string; reason: string; bidx: number; qty: number; at: number };
 
 export type KeyItem = { id: number; n: string };
 
@@ -92,6 +141,7 @@ export type Box = {
   mog?: boolean;
   nomadNear?: boolean;
   ah?: AhState;
+  ahAt?: number;
   dbox?: DboxState;
   dboxStatus?: DboxStatus;
   tradeStatus?: TradeStatus;
@@ -109,6 +159,8 @@ export type Box = {
   storeZone?: StoreNpc[];
   store?: StoreProgress;
   aug?: AugState;
+  reforge?: ReforgeState;
+  unity?: UnityState;
   augInfo?: AugInfo;
   bzSellers?: BazaarSeller[];
   bzListings?: Record<number, BazaarListing>;
@@ -124,6 +176,7 @@ export type Box = {
   org?: OrgStatus;
   orgPlan?: OrgStep[];
   orgPreview?: OrgStep[];
+  orgOverflow?: OrgOverflow[];
   orgDone?: number[];
   orgOk?: number[];
   cur?: Currency;
@@ -146,6 +199,8 @@ export type PersistedChar = {
   keyAt?: number;
   cur?: Currency;
   curAt?: number;
+  ah?: AhState;   // last-known auction listings, remembered per character (the game only reveals them at an AH)
+  ahAt?: number;  // when those listings were last captured
   savedAt: number;
 };
 
@@ -169,6 +224,7 @@ export type KnownChar = {
   org?: OrgStatus;
   orgPlan?: OrgStep[];
   orgPreview?: OrgStep[];
+  orgOverflow?: OrgOverflow[];
   orgDone?: number[];
   orgOk?: number[];
   cur?: Currency;
@@ -179,6 +235,7 @@ export type KnownChar = {
   mog?: boolean;
   nomadNear?: boolean;
   ah?: AhState;
+  ahAt?: number;
   dbox?: DboxState;
   dboxStatus?: DboxStatus;
   tradeStatus?: TradeStatus;
@@ -196,6 +253,8 @@ export type KnownChar = {
   storeZone?: StoreNpc[];
   store?: StoreProgress;
   aug?: AugState;
+  reforge?: ReforgeState;
+  unity?: UnityState;
   augInfo?: AugInfo;
   bzSellers?: BazaarSeller[];
   bzListings?: Record<number, BazaarListing>;
@@ -218,7 +277,7 @@ type Frame =
   | { t: 'slips'; slips: Slip[] }
   | { t: 'orgstatus'; active: boolean; total: number; done: number }
   | { t: 'orgplan'; steps: OrgStep[] }
-  | { t: 'orgpreview'; steps: OrgStep[] }
+  | { t: 'orgpreview'; steps: OrgStep[]; overflow?: OrgOverflow[] }
   | { t: 'orgstep'; i: number; ok: boolean }
   | { t: 'dropmap'; map: Record<string, number> }
   | { t: 'currency'; gil: number; list: CurrencyEntry[] }
@@ -243,7 +302,10 @@ type Frame =
   | { t: 'npcnear'; name: string | null; id?: number; index?: number }
   | { t: 'fixednear'; names: string[] }
   | { t: 'npclearn'; npc: string; option: number }
-  | { t: 'aug'; active: boolean; mode?: string; attempts?: number; total?: number; status?: string; results?: Record<string, number>; multi?: boolean; step?: number; stepCount?: number; augs?: string[]; item?: string; id?: number }
+  | { t: 'ambcheck'; used: number }
+  | { t: 'aug'; active: boolean; mode?: string; attempts?: number; total?: number; status?: string; results?: Record<string, number>; manual?: boolean; awaitDecision?: boolean; awaitStep?: boolean; multi?: boolean; step?: number; stepCount?: number; augs?: string[]; item?: string; id?: number }
+  | { t: 'reforge'; active: boolean; phase?: string; step?: number; steps?: number; status?: string; readyAt?: number; awaitStep?: boolean; timing?: string; output?: number; outputs?: number[]; paused?: { steps: number; npc: string } }
+  | { t: 'unity'; active: boolean; phase?: string; status?: string; done?: number; want?: number; target?: number; pieceId?: number }
   | { t: 'auginfo'; cape: string | null; augments?: string[] }
   | { t: 'bzsellers'; list: BazaarSeller[]; mem?: boolean }
   | { t: 'bzitems'; seller: string | null; id?: number; index?: number; items: BazaarItem[] }
@@ -271,14 +333,14 @@ function rebuild() {
   liveSnapshot = [...byConn.values()].sort((a, b) => a.name.localeCompare(b.name));
   const known = new Map<string, KnownChar>();
   for (const [name, pc] of persisted) {
-    known.set(name, { name, online: false, main: pc.main, sub: pc.sub, zoneName: pc.zoneName, assets: pc.assets, inv: pc.inv, keyItems: pc.keyItems, keyAt: pc.keyAt, cur: pc.cur, curAt: pc.curAt, savedAt: pc.savedAt });
+    known.set(name, { name, online: false, main: pc.main, sub: pc.sub, zoneName: pc.zoneName, assets: pc.assets, inv: pc.inv, keyItems: pc.keyItems, keyAt: pc.keyAt, cur: pc.cur, curAt: pc.curAt, ah: pc.ah, ahAt: pc.ahAt, savedAt: pc.savedAt });
   }
   for (const b of liveSnapshot) {
     const pc = persisted.get(b.name);
     known.set(b.name, {
       name: b.name, id: b.id, online: true, conn: b.conn,
       main: b.main, sub: b.sub, zone: b.zone, zoneName: b.zoneName, px: b.px, py: b.py, assets: b.assets,
-      inv: b.inv ?? pc?.inv, keyItems: b.keyItems ?? pc?.keyItems, keyAt: b.keyAt ?? pc?.keyAt, pool: b.pool, party: b.party, slips: b.slips, org: b.org, orgPlan: b.orgPlan, orgPreview: b.orgPreview, orgDone: b.orgDone, orgOk: b.orgOk, cur: b.cur ?? pc?.cur, curAt: b.curAt ?? pc?.curAt, atah: b.atah, inTown: b.inTown, server: b.server, gil: b.gil, mog: b.mog, nomadNear: b.nomadNear, ah: b.ah, dbox: b.dbox, dboxStatus: b.dboxStatus, tradeStatus: b.tradeStatus, shop: b.shop, npcNear: b.npcNear, fixedNear: b.fixedNear, porter: b.porter, porterNear: b.porterNear, vendorNear: b.vendorNear, convert: b.convert, resupply: b.resupply, pvendor: b.pvendor, pvendorNear: b.pvendorNear, useProg: b.useProg, storeZone: b.storeZone, store: b.store, aug: b.aug, augInfo: b.augInfo, bzSellers: b.bzSellers, bzListings: b.bzListings, bzMy: b.bzMy, bzScan: b.bzScan, bzMem: b.bzMem, savedAt: pc?.savedAt,
+      inv: b.inv ?? pc?.inv, keyItems: b.keyItems ?? pc?.keyItems, keyAt: b.keyAt ?? pc?.keyAt, pool: b.pool, party: b.party, slips: b.slips, org: b.org, orgPlan: b.orgPlan, orgPreview: b.orgPreview, orgDone: b.orgDone, orgOk: b.orgOk, cur: b.cur ?? pc?.cur, curAt: b.curAt ?? pc?.curAt, atah: b.atah, inTown: b.inTown, server: b.server, gil: b.gil, mog: b.mog, nomadNear: b.nomadNear, ah: b.ah ?? pc?.ah, dbox: b.dbox, dboxStatus: b.dboxStatus, tradeStatus: b.tradeStatus, shop: b.shop, npcNear: b.npcNear, fixedNear: b.fixedNear, porter: b.porter, porterNear: b.porterNear, vendorNear: b.vendorNear, convert: b.convert, resupply: b.resupply, pvendor: b.pvendor, pvendorNear: b.pvendorNear, useProg: b.useProg, storeZone: b.storeZone, store: b.store, aug: b.aug, reforge: b.reforge, unity: b.unity, augInfo: b.augInfo, bzSellers: b.bzSellers, bzListings: b.bzListings, bzMy: b.bzMy, bzScan: b.bzScan, bzMem: b.bzMem, ahAt: b.ah ? Date.now() : pc?.ahAt, savedAt: pc?.savedAt,
     });
   }
   knownSnapshot = [...known.values()].sort((a, b) => (a.online === b.online ? a.name.localeCompare(b.name) : a.online ? -1 : 1));
@@ -379,10 +441,18 @@ export async function removeChar(name: string): Promise<void> {
   rebuild();
 }
 
+// Mog House storage bags -- Safe (1), Storage (2), Temporary (3), Locker (4), Safe 2 (9) -- only load at a
+// Moogle and read empty in the field, so a live field report omits them; keep the last-known contents across
+// reports so they don't vanish. This is the addon's own read-empty-in-field set (build_inventory fallback_bag).
+const KEEP_WHEN_ABSENT = new Set([1, 2, 3, 4, 9]);
 function mergeInv(prev: InvBag[] | undefined, next: InvBag[]): InvBag[] {
   if (!prev || prev.length === 0) return next;
   const have = new Set(next.map((b) => b.id));
-  const kept = prev.filter((b) => !have.has(b.id));
+  // Carry bags (Satchel/Sack/Case/Wardrobes) are ALWAYS reported when the character actually has them, so a
+  // carry bag missing from the report means the character does not have it -- never graft it back. Only Mog
+  // storage bags are preserved. Without this, a stale carry bag left by a shared-client swap (or an old
+  // corrupted snapshot) sticks to the wrong character forever and shows up in find as a phantom location.
+  const kept = prev.filter((b) => !have.has(b.id) && KEEP_WHEN_ABSENT.has(b.id));
   return kept.length ? [...next, ...kept] : next;
 }
 
@@ -465,6 +535,8 @@ function onLine(conn: number, line: string) {
       pvendorNear: carry?.pvendorNear,
       useProg: carry?.useProg,
       aug: carry?.aug,
+      reforge: carry?.reforge,
+      unity: carry?.unity,
       augInfo: carry?.augInfo,
       bzSellers: carry?.bzSellers,
       bzListings: carry?.bzListings,
@@ -532,7 +604,7 @@ function onLine(conn: number, line: string) {
     byConn.set(conn, { ...prev, orgPlan: f.steps, orgDone: [], orgOk: [], lastSeen: Date.now() });
     scheduleRebuild();
   } else if (f.t === 'orgpreview' && prev) {
-    byConn.set(conn, { ...prev, orgPreview: f.steps, lastSeen: Date.now() });
+    byConn.set(conn, { ...prev, orgPreview: f.steps, orgOverflow: f.overflow ?? [], lastSeen: Date.now() });
     scheduleRebuild();
   } else if (f.t === 'orgstep' && prev) {
     byConn.set(conn, {
@@ -545,7 +617,11 @@ function onLine(conn: number, line: string) {
   } else if (f.t === 'autolot') {
     autoLotFeedCb?.(prev?.name, f.on, !!f.all);
   } else if (f.t === 'ah' && prev) {
-    byConn.set(conn, { ...prev, ah: { atah: f.atah, init: f.init, qn: f.qn, slots: f.slots }, lastSeen: Date.now() });
+    const ahState = { atah: f.atah, init: f.init, qn: f.qn, slots: f.slots };
+    byConn.set(conn, { ...prev, ah: ahState, lastSeen: Date.now() });
+    // Remember this character's listings so the All-Characters total covers every toon, not just the one
+    // currently at an auction house. Only snapshot a real (init) load, so an empty pre-load frame can't wipe it.
+    if (f.init) schedulePersist({ name: prev.name, ah: ahState, ahAt: Date.now(), savedAt: Date.now() } as PersistedChar);
     scheduleRebuild();
   } else if (f.t === 'dbox' && prev) {
     byConn.set(conn, { ...prev, dbox: { in: f.in, out: f.out }, lastSeen: Date.now() });
@@ -597,7 +673,12 @@ function onLine(conn: number, line: string) {
     byConn.set(conn, { ...prev, fixedNear: f.names, lastSeen: Date.now() });
     scheduleRebuild();
   } else if (f.t === 'aug' && prev) {
-    byConn.set(conn, { ...prev, aug: { active: f.active, mode: f.mode, attempts: f.attempts, total: f.total, status: f.status, results: f.results, multi: f.multi, step: f.step, stepCount: f.stepCount, augs: f.augs, item: f.item, id: f.id }, lastSeen: Date.now() });
+    byConn.set(conn, { ...prev, aug: { active: f.active, mode: f.mode, attempts: f.attempts, total: f.total, status: f.status, results: f.results, manual: f.manual, awaitDecision: f.awaitDecision, awaitStep: f.awaitStep, multi: f.multi, step: f.step, stepCount: f.stepCount, augs: f.augs, item: f.item, id: f.id }, lastSeen: Date.now() });
+    scheduleRebuild();
+  } else if (f.t === 'unity' && prev) {
+    byConn.set(conn, { ...prev, unity: { active: f.active, phase: f.phase, status: f.status, done: f.done, want: f.want, target: f.target, pieceId: f.pieceId }, lastSeen: Date.now() });
+  } else if (f.t === 'reforge' && prev) {
+    byConn.set(conn, { ...prev, reforge: { active: f.active, phase: f.phase, step: f.step, steps: f.steps, status: f.status, readyAt: f.readyAt, awaitStep: f.awaitStep, timing: f.timing, output: f.output, outputs: f.outputs, paused: f.paused }, lastSeen: Date.now() });
     scheduleRebuild();
   } else if (f.t === 'auginfo' && prev) {
     byConn.set(conn, { ...prev, augInfo: { cape: f.cape, augments: f.augments }, lastSeen: Date.now() });
@@ -639,10 +720,13 @@ function onLine(conn: number, line: string) {
         scheduleRebuild();
       }
     }
-    pushBzBuy({ conn, ok: f.ok, name: f.name, reason: f.reason, at: Date.now() });
+    pushBzBuy({ conn, ok: f.ok, name: f.name, reason: f.reason, bidx: f.bidx, qty: f.qty, at: Date.now() });
   } else if (f.t === 'npclearn') {
     lastLearn = { conn, npc: f.npc, option: f.option, at: Date.now() };
     learnListeners.forEach((l) => l());
+  } else if (f.t === 'ambcheck') {
+    lastAmbCheck = { conn, used: f.used, at: Date.now() };
+    ambCheckListeners.forEach((l) => l());
   } else if (f.t === 'ahmsg') {
     pushAhMsg({ conn, ok: f.ok, text: f.text, at: Date.now() });
   } else if (f.t === 'ahlisted') {
@@ -1213,8 +1297,21 @@ export function useAvailableIcons(): Set<number> {
   );
 }
 
+// Per-conn FIFO send chain. Each box command awaits the previous one's invoke before firing, so a burst of
+// lines (e.g. findall printing every match then its "N total" summary) reaches the addon in call order. Without
+// this each call fired an independent, un-awaited invoke('send_box_command') and concurrent invokes settled in
+// arbitrary order, so the summary line could overtake earlier match lines and print mid-list (the "random
+// position of the total line" bug). Chain entries self-clean once they are the settled tail so the map cannot grow.
+const sendChains = new Map<number, Promise<void>>();
 export function sendBoxCommand(conn: number, line: string) {
-  if (inTauri) void invoke('send_box_command', { conn, line }).catch(() => {});
+  if (!inTauri) return;
+  const prev = sendChains.get(conn) ?? Promise.resolve();
+  const next: Promise<void> = prev
+    .catch(() => {})                                              // a failed prior send must not break the chain
+    .then(() => invoke('send_box_command', { conn, line }))
+    .then(() => {}, () => {});                                    // coerce to void + swallow this send's own failure
+  sendChains.set(conn, next);
+  void next.finally(() => { if (sendChains.get(conn) === next) sendChains.delete(conn); });
 }
 
 type AxHandler = (conn: number, char: string, target: string | undefined, args: string[]) => void;
@@ -1242,6 +1339,23 @@ export function awaitSeqAck(seq: number, timeoutMs: number): Promise<SeqAck> {
     const to = window.setTimeout(() => { seqWaiters.delete(seq); resolve({ ok: false, reason: 'timeout' }); }, timeoutMs);
     seqWaiters.set(seq, (a) => { window.clearTimeout(to); resolve(a); });
   });
+}
+
+// The Rust box server binds 127.0.0.1:24233 for the in-game addon. If another Alexandria (or a leftover
+// copy still running in the tray) already holds that port, this window still opens but the game link never
+// comes up, so the addon reports "app not running" even though a window is visible. Poll the bind state so
+// the UI can say so plainly. Defaults to true so a healthy app never flashes a warning on startup.
+export function useIpcBound(): boolean {
+  const [bound, setBound] = useState(true);
+  useEffect(() => {
+    if (!inTauri) return;
+    let alive = true;
+    const tick = async () => { try { const b = await invoke<boolean>('ipc_bound'); if (alive) setBound(b); } catch { /* ignore */ } };
+    void tick();
+    const t = setInterval(tick, 3000);
+    return () => { alive = false; clearInterval(t); };
+  }, []);
+  return bound;
 }
 
 export function moveItem(conn: number, id: number, from: number, to: number, count: number, slot?: number) {
@@ -1300,8 +1414,11 @@ export function npcSelect(conn: number, option: number) {
   sendBoxCommand(conn, JSON.stringify({ cmd: 'npcselect', option }));
 }
 
-export function tradeTo(conn: number, target: string, items: { id: number; count: number; slot?: number }[], gil = 0) {
-  sendBoxCommand(conn, JSON.stringify({ cmd: 'trade', target, items, gil }));
+// `targetId` is the recipient's server id. The addon resolves the trade target by id first (name second), so a
+// display-name change (Sage's Witness Protection renames the char on the sender's client) no longer breaks the
+// lookup -- the entity id is never rewritten. Pass it whenever the recipient's id is known.
+export function tradeTo(conn: number, target: string, items: { id: number; count: number; slot?: number }[], gil = 0, targetId?: number) {
+  sendBoxCommand(conn, JSON.stringify({ cmd: 'trade', target, items, gil, ...(targetId != null ? { id: targetId } : {}) }));
 }
 
 export function armTradeReceiver(conn: number, from: string, fromId?: number) {
@@ -1332,6 +1449,12 @@ const learnListeners = new Set<() => void>();
 export function clearNpcLearn() { lastLearn = null; learnListeners.forEach((l) => l()); }
 export function useNpcLearn(): NpcLearn | null {
   return useSyncExternalStore((cb) => { learnListeners.add(cb); return () => learnListeners.delete(cb); }, () => lastLearn, () => lastLearn);
+}
+
+let lastAmbCheck: AmbCheck | null = null;
+const ambCheckListeners = new Set<() => void>();
+export function useAmbCheck(): AmbCheck | null {
+  return useSyncExternalStore((cb) => { ambCheckListeners.add(cb); return () => ambCheckListeners.delete(cb); }, () => lastAmbCheck, () => lastAmbCheck);
 }
 
 let lastBzBuy: BazaarBuyResult | null = null;
@@ -1369,9 +1492,10 @@ export type OrganizeRules = {
   storeUsable: boolean;
   reserve: number;
   strictInventory: boolean;
+  taggedOnly: boolean;
 };
 
-export const DEFAULT_ORGANIZE_RULES: OrganizeRules = { alwaysBring: [], keep: [], keepSingle: [], keepQty: [], storableBags: [5, 6, 7], storeUsable: true, reserve: 3, strictInventory: false };
+export const DEFAULT_ORGANIZE_RULES: OrganizeRules = { alwaysBring: [], keep: [], keepSingle: [], keepQty: [], storableBags: [5, 6, 7], storeUsable: true, reserve: 3, strictInventory: false, taggedOnly: false };
 
 // Migrate the old passive modes into the active model: Keep All -> Bring everything
 // to inventory (alwaysBring), Keep 1 Stack -> Bring 1 stack (keepQty stacks=1).
@@ -1415,7 +1539,9 @@ export function requestCurrency(conn: number) { sendBoxCommand(conn, JSON.string
 export function broadcastCurrency(): Promise<number> { return broadcastBoxCommand(JSON.stringify({ cmd: 'currency' })); }
 export function broadcastSync(): Promise<number> { return broadcastBoxCommand(JSON.stringify({ cmd: 'sync' })); }
 
-export type PoolRules = { lot: string[]; pass: string[]; drop: string[]; passOnLot?: boolean; autoLot?: boolean };
+// lotQty: per lot-item target held count (keyed by item name). Auto-lot stops once the character already
+// holds that many. Absent/0 = lot every copy (the old behavior).
+export type PoolRules = { lot: string[]; pass: string[]; drop: string[]; passOnLot?: boolean; passRareOwned?: boolean; autoLot?: boolean; lotQty?: Record<string, number> };
 
 export function lotPool(conn: number, index: number) { sendBoxCommand(conn, JSON.stringify({ cmd: 'lot', index })); }
 export function passPool(conn: number, index: number) { sendBoxCommand(conn, JSON.stringify({ cmd: 'pass', index })); }
@@ -1426,7 +1552,7 @@ let autoLotFeedCb: ((name: string | undefined, on: boolean, all: boolean) => voi
 // poolRules registers here so a //ax autolot toggle typed in-game flows back to the
 // desktop (updates the UI + persists), without bridge importing poolRules (circular).
 export function onAutoLotFeed(cb: (name: string | undefined, on: boolean, all: boolean) => void) { autoLotFeedCb = cb; }
-export function setPoolRules(conn: number, r: PoolRules) { sendBoxCommand(conn, JSON.stringify({ cmd: 'poolrules', ...r })); }
+export function setPoolRules(conn: number, r: PoolRules) { sendBoxCommand(conn, JSON.stringify({ cmd: 'poolrules', lot: r.lot, pass: r.pass, drop: r.drop, passOnLot: r.passOnLot, passRareOwned: r.passRareOwned, autoLot: r.autoLot, lotqty: r.lotQty ?? {} })); }
 export function broadcastPoolRules(r: PoolRules) { return broadcastBoxCommand(JSON.stringify({ cmd: 'poolrules', ...r })); }
 
 export function setResupply(conn: number, on: boolean, items: { name: string; min: number }[], options: number[]) {
@@ -1467,18 +1593,45 @@ export function tradePcOffer(conn: number, a: { target?: string; items: { item: 
 export function slipStore(conn: number, ids: number[]) { sendBoxCommand(conn, JSON.stringify({ cmd: 'slipstore', ids })); }
 export function slipRetrieve(conn: number, ids: number[]) { sendBoxCommand(conn, JSON.stringify({ cmd: 'slipretrieve', ids })); }
 
-export type CapeAugArg = { job: string; material: string; path: string; repeats: number; bag: number; slot: number };
-export function augCape(conn: number, a: CapeAugArg) { sendBoxCommand(conn, JSON.stringify({ cmd: 'augcape', ...a })); }
+export type ConfirmMode = 'none' | 'step' | 'path';
+export type CapeAugArg = { job: string; material: string; path: string; repeats: number; bag: number; slot: number; confirmMode?: ConfirmMode; bulk?: boolean };
+export function augCape(conn: number, a: CapeAugArg) { const { confirmMode, bulk, ...rest } = a; sendBoxCommand(conn, JSON.stringify({ cmd: 'augcape', ...rest, confirm_mode: confirmMode ?? 'none', bulk: bulk !== false })); }
 export type CapeSeqStep = { material: string; path: string; repeats: number };
-export function augCapeSeq(conn: number, a: { job: string; bag: number; slot: number; steps: CapeSeqStep[] }) { sendBoxCommand(conn, JSON.stringify({ cmd: 'augcapeseq', ...a })); }
+export function augCapeSeq(conn: number, a: { job: string; bag: number; slot: number; steps: CapeSeqStep[]; confirmMode?: ConfirmMode; bulk?: boolean }) { sendBoxCommand(conn, JSON.stringify({ cmd: 'augcapeseq', job: a.job, bag: a.bag, slot: a.slot, steps: a.steps, confirm_mode: a.confirmMode ?? 'none', bulk: a.bulk !== false })); }
 export type GearAugArg = { mode: string; item: string; bag?: number; slot?: number; material?: string; style?: string; augment_1?: string; augment_2?: string; augment_3?: string; watch_1?: number; watch_2?: number; watch_3?: number; augment_mode?: 'and' | 'or'; delay?: number; max?: number; manual?: boolean; dm?: number; dm_all?: boolean };
 export function augGear(conn: number, a: GearAugArg) { sendBoxCommand(conn, JSON.stringify({ cmd: 'auggear', ...a })); }
 export function augStop(conn: number) { sendBoxCommand(conn, JSON.stringify({ cmd: 'augstop' })); }
 export function augKeep(conn: number) { sendBoxCommand(conn, JSON.stringify({ cmd: 'augkeep' })); }
 export function augReroll(conn: number) { sendBoxCommand(conn, JSON.stringify({ cmd: 'augreroll' })); }
+export function augStepContinue(conn: number) { sendBoxCommand(conn, JSON.stringify({ cmd: 'augstep' })); }
+
+// Reforge (Monisette): a sequential plan of upgrade steps. The addon engine (trade -> ~1h wait ->
+// poke-collect -> next, suspend when out of range) consumes this; it is stubbed until packet capture.
+export type ReforgeStepPlan = { npc: string; input_id: number; output_id: number; ingredients: { id: number; qty: number }[]; currency?: { name: string; qty: number }[]; pending?: boolean; resume_after?: number; advance?: boolean };
+export function reforgeStart(conn: number, plan: { steps: ReforgeStepPlan[] }) { sendBoxCommand(conn, JSON.stringify({ cmd: 'reforge', ...plan })); }
+export function reforgeStop(conn: number) { sendBoxCommand(conn, JSON.stringify({ cmd: 'reforgestop' })); }
+export function unityReinforce(conn: number, a: { id: number; lus: number; count: number; target: number; bag?: number; slot?: number }) { sendBoxCommand(conn, JSON.stringify({ cmd: 'unityreinforce', id: a.id, lus: a.lus, count: a.count, target: a.target, ...(a.bag != null ? { bag: a.bag } : {}), ...(a.slot != null ? { slot: a.slot } : {}) })); }
+// Open (unlock) a brand-new +1 piece: trades the piece + one lustreless + 30,000 Unity Accolades at a concierge.
+export function unityOpen(conn: number, a: { id: number; lus: number; bag?: number; slot?: number }) { sendBoxCommand(conn, JSON.stringify({ cmd: 'unityopen', id: a.id, lus: a.lus, ...(a.bag != null ? { bag: a.bag } : {}), ...(a.slot != null ? { slot: a.slot } : {}) })); }
+export function unityStop(conn: number) { sendBoxCommand(conn, JSON.stringify({ cmd: 'unitystop' })); }
+export function reforgeStep(conn: number) { sendBoxCommand(conn, JSON.stringify({ cmd: 'reforgestep' })); }
+// Collect a reforge that was already traded (the piece is in flight at the NPC) but whose queue was lost.
+export function reforgeCollect(conn: number, npc: string, outputId?: number) { sendBoxCommand(conn, JSON.stringify({ cmd: 'reforgecollect', npc, ...(outputId ? { output_id: outputId } : {}) })); }
+// Pause a running reforge -- saves the remaining steps (the in-flight piece becomes a pending collect) to
+// disk so it survives leaving the NPC/zone and even an addon reload; reforgeResume picks it back up.
+export function reforgePause(conn: number) { sendBoxCommand(conn, JSON.stringify({ cmd: 'reforgepause' })); }
+export function reforgeResume(conn: number) { sendBoxCommand(conn, JSON.stringify({ cmd: 'reforgeresume' })); }
+// Discard a saved/paused queue outright (gear picked up manually, wrong plan, etc.). Works anywhere -- you're
+// throwing the queue away, so it does NOT require standing at the NPC the way Resume does.
+export function reforgeDiscard(conn: number) { sendBoxCommand(conn, JSON.stringify({ cmd: 'reforgediscard' })); }
+// Retrieve `count` Rem's Tale Ch.`chapter` (1-10) from Monisette's storage into inventory.
+export function reforgeRemGet(conn: number, chapter: number, count: number) { sendBoxCommand(conn, JSON.stringify({ cmd: 'remget', chapter, count })); }
 export function augStopAll(): Promise<number> { return broadcastBoxCommand(JSON.stringify({ cmd: 'augstop' })); }
 
-export function storeRequest(conn: number, npc: string, id: number, want: number) { sendBoxCommand(conn, JSON.stringify({ cmd: 'store', npc, id, want })); }
+export function storeRequest(conn: number, npc: string, id: number, want: number, drop = false) { sendBoxCommand(conn, JSON.stringify({ cmd: 'store', npc, id, want, ...(drop ? { drop: true } : {}) })); }
+// Turn in every trust cipher held, at the trust NPC the character is standing next to. The addon does
+// all held ciphers in one run (trade -> echo the menu param -> consume), so no item/count is passed.
+export function cipherTurnIn(conn: number) { sendBoxCommand(conn, JSON.stringify({ cmd: 'ciphers' })); }
 export function storeStop(conn: number) { sendBoxCommand(conn, JSON.stringify({ cmd: 'storestop' })); }
 
 export function bzOpen(conn: number, id: number, index: number) { sendBoxCommand(conn, JSON.stringify({ cmd: 'bzopen', id, index })); }
@@ -1490,7 +1643,7 @@ export function bzScan(conn: number) { sendBoxCommand(conn, JSON.stringify({ cmd
 export function bzDeepScan(conn: number) { sendBoxCommand(conn, JSON.stringify({ cmd: 'bzdeepscan' })); }
 export function bzWatch(conn: number, on: boolean) { sendBoxCommand(conn, JSON.stringify({ cmd: 'bzwatch', on })); }
 export function bzScanStop(conn: number) { sendBoxCommand(conn, JSON.stringify({ cmd: 'bzscanstop' })); }
-export function bzBuy(conn: number, a: { sellerid: number; sellerindex: number; bidx: number; id: number; price: number; qty: number }) { sendBoxCommand(conn, JSON.stringify({ cmd: 'bzbuy', ...a })); }
+export function bzBuy(conn: number, a: { sellerid: number; sellerindex: number; items: { bidx: number; id: number; price: number; qty: number }[] }) { sendBoxCommand(conn, JSON.stringify({ cmd: 'bzbuy', sellerid: a.sellerid, sellerindex: a.sellerindex, items: a.items })); }
 
 export function broadcastBoxCommand(line: string): Promise<number> {
   return inTauri ? invoke<number>('broadcast_box_command', { line }).catch(() => 0) : Promise.resolve(0);

@@ -5,16 +5,19 @@ import {
   useKnownCharacters, useAvailableIcons, useDropIconMap, inTauri, lotPool, passPool, lotAll, passAll, useAhCatalog,
   type PoolItem, type KnownChar, type PoolRules,
 } from './bridge';
-import { useItemNames, itemStack, itemNameMatches, type ItemName } from './itemNames';
+import { useItemNames, itemStack, itemNameMatches, nameMatches, type ItemName } from './itemNames';
 import { useItemValue } from './priceStore';
 import { useSettings } from './settings';
 import { openPoolWindow, isPoolOverlay } from './overlayWindow';
 import { openAhDetail } from './ahNav';
 import { useDrop, setDrop } from './drop';
-import { usePoolStore, setCharRules, addRuleToChars, emptyRules, usePassOnLot, setPassOnLot, useAutoLotEnabled, setAutoLotEnabled, useAutoLotOff, setAutoLotChar } from './poolRules';
+import { usePoolStore, setCharRules, addRuleToChars, emptyRules, usePassOnLot, setPassOnLot, usePassRareOwned, setPassRareOwned, useAutoLotEnabled, setAutoLotEnabled, useAutoLotOff, setAutoLotChar } from './poolRules';
 import { usePoolPriceMode, setPoolPriceMode, usePoolPriceDefault, setPoolPriceDefault } from './poolPriceMode';
+import { useAlertNames, setAlertNames, useAlertOn, setAlertOn, useAlertVolume, setAlertVolume, useAlertSound, setAlertSound, testAlertTone, toggleAlert, hasAlert, useAlertActiveNames, dismissAlerts } from './poolAlerts';
+import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { useSticky, useStickyChar } from './sticky';
-import { Group, CharacterSelect, Select, Row, Toggle, SearchInput, Segmented } from './ui';
+import { logicalRect, logicalViewport } from './uiZoom';
+import { Group, CharacterSelect, Select, Row, Toggle, SearchInput, Segmented, Stepper } from './ui';
 import { Popover } from './overlay';
 import { Crossfade } from './overlay';
 import { AnimatePresence, motion } from 'motion/react';
@@ -23,7 +26,7 @@ import { IconInner } from './atlasIcon';
 import { useItemHover } from './ItemTooltip';
 import { useAnon } from './anonymize';
 
-type PoolViewMode = 'pool' | 'lotlist' | 'passlist' | 'pricelist';
+type PoolViewMode = 'pool' | 'lotlist' | 'passlist' | 'pricelist' | 'alertlist';
 
 function useNow(intervalMs = 1000) {
   const [, force] = useState(0);
@@ -227,9 +230,11 @@ function ItemCombo({ existing, onAdd, assets }: { existing: string[]; onAdd: (na
     setQ(''); setOpen(false);
   };
 
-  const W = rect?.width ?? 240;
-  const left = rect?.left ?? 0;
-  const top = (rect?.bottom ?? 0) + 4;
+  // Position in the popover's own (zoom-adjusted) coordinate space so a uiScale > 1 never offsets it; see uiZoom.ts.
+  const lr = rect ? logicalRect(rect) : null;
+  const W = lr?.width ?? 240;
+  const left = lr?.left ?? 0;
+  const top = (lr?.bottom ?? 0) + 4;
 
   return (
     <div className="mb-2.5">
@@ -268,7 +273,7 @@ function ItemCombo({ existing, onAdd, assets }: { existing: string[]; onAdd: (na
   );
 }
 
-function RuleList({ items, onChange, resolveId, assets, fanOut }: { items: string[]; onChange: (v: string[]) => void; resolveId: (n: string) => number | undefined; assets?: string; fanOut?: { onlineCount: number; allCount: number; add: (itemName: string, scope: 'online' | 'all') => void } }) {
+function RuleList({ items, onChange, resolveId, assets, fanOut, qty, onQty }: { items: string[]; onChange: (v: string[]) => void; resolveId: (n: string) => number | undefined; assets?: string; fanOut?: { onlineCount: number; allCount: number; add: (itemName: string, scope: 'online' | 'all') => void }; qty?: Record<string, number>; onQty?: (name: string, n: number | undefined) => void }) {
   const [filter, setFilter] = useState('');
   const [scope, setScope] = useState<'this' | 'online' | 'all'>('this');
   const addItem = (n: string) => {
@@ -279,7 +284,7 @@ function RuleList({ items, onChange, resolveId, assets, fanOut }: { items: strin
   const removeItem = (name: string) => onChange(items.filter((x) => x !== name));
   const shown = useMemo(() => {
     const q = filter.trim().toLowerCase();
-    return q ? items.filter((n) => n.toLowerCase().includes(q)) : items;
+    return q ? items.filter((n) => nameMatches(n, q)) : items;
   }, [items, filter]);
 
   return (
@@ -320,6 +325,19 @@ function RuleList({ items, onChange, resolveId, assets, fanOut }: { items: strin
               >
                 <RuleIcon id={resolveId(name)} name={name} assets={assets} />
                 <span className="min-w-0 flex-1 truncate text-[11px] text-fg-2">{name}</span>
+                {onQty && (
+                  <div className="shrink-0 flex items-center gap-1.5 text-[10px] text-fg-4">
+                    <span>keep</span>
+                    {qty?.[name] != null ? (
+                      <>
+                        <Stepper value={qty[name]} min={1} onChange={(v) => onQty(name, v)} h="h-6" numW="w-7" title="Auto-lot until this character holds this many" />
+                        <button onClick={() => onQty(name, undefined)} title="Keep every copy instead" className="le-tap px-1 text-fg-4 hover:text-fg-2 transition-colors">all</button>
+                      </>
+                    ) : (
+                      <button onClick={() => onQty(name, 1)} title="Cap how many to keep" className="le-tap h-6 px-2 grid place-items-center rounded-md border border-line bg-field text-[11px] text-fg-3 hover:text-fg-2 hover:border-accent/50 transition-colors">All</button>
+                    )}
+                  </div>
+                )}
                 <button onClick={() => removeItem(name)} aria-label="Remove" className="shrink-0 grid place-items-center w-5 h-5 rounded text-fg-4 hover:text-fg hover:bg-line transition-colors">×</button>
               </motion.div>
             ))}
@@ -334,19 +352,28 @@ export default function PoolView({ view = 'pool', compact = false, dense = false
   const anon = useAnon();
   const known = useKnownCharacters();
   const online = known.filter((k) => k.online && k.conn != null);
+  // Every registered character (online first), so the selector lists offline ones too; lot/pass rules are
+  // config stored by name and edit fine while a character is offline.
+  const chars = useMemo(() => [...known].sort((a, b) => (a.online === b.online ? a.name.localeCompare(b.name) : a.online ? -1 : 1)), [known]);
   const allCharNames = useMemo(() => known.map((k) => k.name).filter(Boolean), [known]);
   const [name, setName] = useStickyChar();
   const poolStore = usePoolStore();
   const passOnLot = usePassOnLot();
+  const passRareOwned = usePassRareOwned();
   const autoLotEnabled = useAutoLotEnabled();
   const autoLotOff = useAutoLotOff();
+  const alertNames = useAlertNames();
+  const alertOn = useAlertOn();
+  const alertVol = useAlertVolume();
+  const alertSound = useAlertSound();
+  const alertActive = useAlertActiveNames();
   const iconMap = useDropIconMap();
   const now = useNow();
   const [menu, setMenu] = useState<{ item: PoolItem; rect: DOMRect; kind: 'lot' | 'pass' | 'rules' } | null>(null);
   const [importing, setImporting] = useState(false);
   const [allMenu, setAllMenu] = useState<{ rect: DOMRect; kind: 'lot' | 'pass' } | null>(null);
 
-  const active: KnownChar | undefined = online.find((k) => k.name === name) ?? online[0];
+  const active: KnownChar | undefined = chars.find((k) => k.name === name) ?? chars[0];
   useEffect(() => { if (active && active.name !== name) setName(active.name); }, [active, name]);
   const settings = useSettings();
   const world = settings.ahServer || active?.server;
@@ -394,6 +421,13 @@ export default function PoolView({ view = 'pool', compact = false, dense = false
     if (r[kind].some((x) => x.toLowerCase() === itemName.toLowerCase())) return;
     setCharRules(charName, { ...r, [kind]: [...r[kind], itemName] });
   };
+  const removeRuleFor = (charName: string, kind: 'lot' | 'pass', itemName: string) => {
+    const r = poolStore[charName];
+    if (!r) return;
+    const q = { ...(r.lotQty ?? {}) };
+    delete q[itemName];
+    setCharRules(charName, { ...r, [kind]: r[kind].filter((x) => x !== itemName), lotQty: q });
+  };
 
   const nameToId = useMemo(() => {
     const m = new Map<string, number>();
@@ -419,12 +453,12 @@ export default function PoolView({ view = 'pool', compact = false, dense = false
 
   const pool = (lead?.pool ?? []).slice().sort((a, b) => a.i - b.i);
 
-  if (online.length === 0) {
+  if (chars.length === 0) {
     return (
       <div className="h-full grid place-items-center">
         <div className="text-center max-w-sm">
-          <div className="text-[15px] font-bold text-fg mb-1">No Connected Characters</div>
-          <div className="text-[12px] text-fg-4 leading-relaxed">The treasure pool is live data. Load the Alexandria addon in-game to see and manage your pool here.</div>
+          <div className="text-[15px] font-bold text-fg mb-1">No Characters Yet</div>
+          <div className="text-[12px] text-fg-4 leading-relaxed">Load the Alexandria addon in-game once so a character is registered; lot and pass rules can then be managed here even while offline.</div>
         </div>
       </div>
     );
@@ -443,22 +477,27 @@ export default function PoolView({ view = 'pool', compact = false, dense = false
   const doAllEveryone = (kind: 'lot' | 'pass') => { for (const c of allMembers) doAllOn(c, kind); };
 
   const menuW = 224;
-  const menuLeft = menu ? Math.max(8, Math.min(menu.rect.right - menuW, window.innerWidth - menuW - 8)) : 0;
-  const menuSpaceBelow = menu ? window.innerHeight - menu.rect.bottom - 8 : 0;
-  const menuSpaceAbove = menu ? menu.rect.top - 8 : 0;
-  const menuAbove = menu ? menuSpaceBelow < 200 && menuSpaceAbove > menuSpaceBelow : false;
+  // Position menus in their own (zoom-adjusted) coordinate space so a uiScale > 1 never throws them off-screen;
+  // see uiZoom.ts. No-op at 100% and in the un-zoomed pop-out window.
+  const vp = logicalViewport();
+  const mR = menu ? logicalRect(menu.rect) : null;
+  const menuLeft = mR ? Math.max(8, Math.min(mR.right - menuW, vp.w - menuW - 8)) : 0;
+  const menuSpaceBelow = mR ? vp.h - mR.bottom - 8 : 0;
+  const menuSpaceAbove = mR ? mR.top - 8 : 0;
+  const menuAbove = mR ? menuSpaceBelow < 200 && menuSpaceAbove > menuSpaceBelow : false;
   const menuMaxH = menuAbove ? menuSpaceAbove : menuSpaceBelow;
-  const menuStyle: CSSProperties = menu
+  const menuStyle: CSSProperties = mR
     ? (menuAbove
-        ? { position: 'fixed', left: menuLeft, bottom: window.innerHeight - menu.rect.top + 4, width: menuW, maxHeight: menuMaxH, zIndex: 80 }
-        : { position: 'fixed', left: menuLeft, top: menu.rect.bottom + 4, width: menuW, maxHeight: menuMaxH, zIndex: 80 })
+        ? { position: 'fixed', left: menuLeft, bottom: vp.h - mR.top + 4, width: menuW, maxHeight: menuMaxH, zIndex: 80 }
+        : { position: 'fixed', left: menuLeft, top: mR.bottom + 4, width: menuW, maxHeight: menuMaxH, zIndex: 80 })
     : {};
   const eligibleChars = menu ? eligible(menu.item) : [];
   const menuLot = menu?.kind === 'lot';
   const heldOf = (c: KnownChar, id: number) => { let n = 0; for (const b of c.inv ?? []) for (const it of b.items) if (it.id === id) n += it.c; return n; };
   const lotableChars = menuLot && menu ? eligibleChars.filter((c) => !rareBlocked(c, menu.item)) : eligibleChars;
-  const allMenuLeft = allMenu ? Math.max(8, Math.min(allMenu.rect.right - menuW, window.innerWidth - menuW - 8)) : 0;
-  const allMenuTop = allMenu ? allMenu.rect.bottom + 4 : 0;
+  const aR = allMenu ? logicalRect(allMenu.rect) : null;
+  const allMenuLeft = aR ? Math.max(8, Math.min(aR.right - menuW, vp.w - menuW - 8)) : 0;
+  const allMenuTop = aR ? aR.bottom + 4 : 0;
 
   return (
     <div className="h-full flex flex-col">
@@ -475,12 +514,19 @@ export default function PoolView({ view = 'pool', compact = false, dense = false
             {headerRight}
           </div>
         ) : (
-          <div className="flex-1 min-w-0"><CharacterSelect value={active?.name ?? ''} onChange={setName} chars={online} /></div>
+          <div className="flex-1 min-w-0"><CharacterSelect value={active?.name ?? ''} onChange={setName} chars={chars} /></div>
         )}
       </div>
       )}
 
       <div className={`flex-1 min-h-0 overflow-y-auto ${dense ? 'p-1' : compact ? 'p-2' : 'p-4'}`}>
+        {alertActive.length > 0 && (
+          <div className="mb-2 flex items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2">
+            <svg viewBox="0 0 24 24" className="w-4 h-4 shrink-0 text-amber-300 animate-pulse" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" /><path d="M13.7 21a2 2 0 0 1-3.4 0" /></svg>
+            <span className="text-[11px] text-amber-100 flex-1 min-w-0 truncate">In pool: {alertActive.join(', ')}</span>
+            <button onClick={dismissAlerts} className="le-tap shrink-0 px-2.5 py-1 text-[11px] font-bold rounded-md bg-amber-500/20 text-amber-100 hover:bg-amber-500/30 transition-colors">Silence</button>
+          </div>
+        )}
         <Crossfade id={view}>
         {view === 'pool' ? (
           <div className={compact ? 'overflow-hidden' : 'rounded-xl bg-surface border border-line overflow-hidden'}>
@@ -508,10 +554,18 @@ export default function PoolView({ view = 'pool', compact = false, dense = false
                 <span className="text-[11px] text-fg-4 tabular-nums">{current.lot.length}</span>
               </div>
             }>
-              <div className="px-0.5 pb-1 text-[11px] text-fg-4">{editName} automatically lots these items from the treasure pool.</div>
+              <div className="px-0.5 pb-1 text-[11px] text-fg-4">{editName} automatically lots these items from the treasure pool. Set <span className="text-fg-3 font-medium">keep</span> to stop once this character already holds that many.</div>
             </Group>
             <div className="mb-5 rounded-xl bg-surface border border-line p-3">
-              <RuleList items={current.lot} onChange={(v) => update({ ...current, lot: v })} resolveId={resolveId} assets={assetsAny} fanOut={{ onlineCount: online.length, allCount: allCharNames.length, add: (n, scope) => addRuleToChars(scope === 'online' ? online.map((c) => c.name) : allCharNames, 'lot', n) }} />
+              <RuleList
+                items={current.lot}
+                onChange={(v) => { const keep = new Set(v.map((n) => n.toLowerCase())); const q: Record<string, number> = {}; for (const [k, val] of Object.entries(current.lotQty ?? {})) if (keep.has(k.toLowerCase())) q[k] = val; update({ ...current, lot: v, lotQty: q }); }}
+                qty={current.lotQty}
+                onQty={(name, n) => { const q = { ...(current.lotQty ?? {}) }; if (n == null) delete q[name]; else q[name] = n; update({ ...current, lotQty: q }); }}
+                resolveId={resolveId}
+                assets={assetsAny}
+                fanOut={{ onlineCount: online.length, allCount: allCharNames.length, add: (n, scope) => addRuleToChars(scope === 'online' ? online.map((c) => c.name) : allCharNames, 'lot', n) }}
+              />
             </div>
 
             <Group title="Lot Overview" right={<span className="text-[11px] text-fg-4 tabular-nums">{lotOverview.length}</span>}>
@@ -528,9 +582,11 @@ export default function PoolView({ view = 'pool', compact = false, dense = false
                     </button>
                     <div className="flex flex-wrap gap-1.5 min-w-0 flex-1">
                       {r.lot.map((n) => (
-                        <span key={n} className="inline-flex items-center gap-1 rounded bg-field border border-line px-1.5 py-0.5 text-[11px] text-fg-2">
+                        <span key={n} className="inline-flex items-center gap-1 rounded bg-field border border-line pl-1.5 pr-0.5 py-0.5 text-[11px] text-fg-2">
                           <RuleIcon id={resolveId(n)} name={n} assets={assetsAny} />
                           <span className="truncate max-w-[140px]">{n}</span>
+                          {r.lotQty?.[n] != null && <span className="shrink-0 tabular-nums text-[10px] text-fg-4" title={`Keep ${r.lotQty[n]}`}>·{r.lotQty[n]}</span>}
+                          <button onClick={() => removeRuleFor(char, 'lot', n)} aria-label={`Remove ${n}`} title="Remove from this character's lot list" className="shrink-0 grid place-items-center w-4 h-4 rounded text-fg-4 hover:text-fg hover:bg-line transition-colors">×</button>
                         </span>
                       ))}
                     </div>
@@ -546,6 +602,9 @@ export default function PoolView({ view = 'pool', compact = false, dense = false
               <Row label="Pass When Other Characters Lot">
                 <Toggle on={passOnLot} onChange={setPassOnLot} />
               </Row>
+              <Row label="Pass Rare Items You Already Own">
+                <Toggle on={passRareOwned} onChange={setPassRareOwned} />
+              </Row>
             </Group>
             <Group title={`Pass List · ${editName}`} right={
               <div className="flex items-center gap-2">
@@ -557,6 +616,36 @@ export default function PoolView({ view = 'pool', compact = false, dense = false
             </Group>
             <div className="rounded-xl bg-surface border border-line p-3">
               <RuleList items={current.pass} onChange={(v) => update({ ...current, pass: v })} resolveId={resolveId} assets={assetsAny} fanOut={{ onlineCount: online.length, allCount: allCharNames.length, add: (n, scope) => addRuleToChars(scope === 'online' ? online.map((c) => c.name) : allCharNames, 'pass', n) }} />
+            </div>
+          </div>
+        ) : view === 'alertlist' ? (
+          <div className="flex flex-col">
+            <Group title="Pool Alerts">
+              <Row label="Play A Sound While A Watched Item Is In The Pool">
+                <Toggle on={alertOn} onChange={setAlertOn} />
+              </Row>
+              <Row label="Volume">
+                <div className="flex items-center gap-2">
+                  <input type="range" min={0} max={1} step={0.05} value={alertVol} onChange={(e) => setAlertVolume(Number(e.target.value))} className="w-32 accent-accent" />
+                  <button onClick={() => testAlertTone()} className="le-tap px-2.5 py-1 text-[11px] font-semibold rounded-md border border-line bg-field text-fg-3 hover:text-fg hover:border-accent/40 transition-colors">Test</button>
+                </div>
+              </Row>
+              <Row label="Alert Sound" desc="Upload your own audio (mp3, wav, ogg) to play instead of the default beep. Hit Test above to preview.">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="text-[11px] text-fg-3 truncate max-w-[150px]" title={alertSound || 'Default beep'}>{alertSound ? (alertSound.split(/[\\/]/).pop() || alertSound) : 'Default beep'}</span>
+                  <button
+                    onClick={async () => { const picked = await openDialog({ multiple: false, title: 'Select an alert sound', filters: [{ name: 'Audio', extensions: ['mp3', 'wav', 'ogg', 'm4a', 'flac', 'aac', 'opus'] }] }); if (typeof picked === 'string') setAlertSound(picked); }}
+                    className="le-tap shrink-0 px-2.5 py-1 text-[11px] font-semibold rounded-md border border-line bg-field text-fg-3 hover:text-fg hover:border-accent/40 transition-colors"
+                  >Upload</button>
+                  {alertSound && <button onClick={() => setAlertSound('')} className="le-tap shrink-0 px-2 py-1 text-[11px] rounded-md border border-line text-fg-4 hover:text-fg-2 transition-colors" title="Use the default beep">Reset</button>}
+                </div>
+              </Row>
+            </Group>
+            <Group title="Watched Items" right={<span className="text-[11px] text-fg-4 tabular-nums">{alertNames.length}</span>}>
+              <div className="px-0.5 pb-1 text-[11px] text-fg-4">The tone repeats while any of these sit in the treasure pool, on any character. Add one before it drops (e.g. a Volte piece).</div>
+            </Group>
+            <div className="rounded-xl bg-surface border border-line p-3">
+              <RuleList items={alertNames} onChange={setAlertNames} resolveId={resolveId} assets={assetsAny} />
             </div>
           </div>
         ) : (
@@ -608,6 +697,13 @@ export default function PoolView({ view = 'pool', compact = false, dense = false
                 >
                   <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-fg-4"><path d="M4 7h16" /><path d="M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" /><path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12" /><path d="M10 11v6M14 11v6" /></svg>
                   <span className="truncate">{drop.drop.some((n) => n.toLowerCase() === menu.item.n.toLowerCase()) ? 'Remove From Drop List' : 'Add To Drop List'}</span>
+                </button>
+                <button
+                  onMouseDown={(e) => { e.preventDefault(); toggleAlert(menu.item.n); setMenu(null); }}
+                  className="flex items-center gap-2 px-2.5 py-1.5 rounded-md text-left text-[12px] text-fg-2 hover:bg-field transition-colors"
+                >
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-fg-4"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" /><path d="M13.7 21a2 2 0 0 1-3.4 0" /></svg>
+                  <span className="truncate">{hasAlert(menu.item.n) ? 'Remove Sound Alert' : 'Alert Me When In Pool'}</span>
                 </button>
                 {itemStack(menu.item.id) > 1 && (
                   <button

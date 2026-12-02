@@ -13,6 +13,7 @@ export async function checkForUpdate(): Promise<Update | null> {
 }
 
 export async function installUpdate(update: Update, onProgress?: (pct: number) => void): Promise<void> {
+  try { localStorage.setItem('alex_whatsnew', JSON.stringify({ version: update.version, body: update.body ?? '' })); } catch { void 0; }
   let total = 0;
   let got = 0;
   await update.downloadAndInstall((e) => {
@@ -25,8 +26,6 @@ export async function installUpdate(update: Update, onProgress?: (pct: number) =
       onProgress?.(100);
     }
   });
-  // Stash the release notes so the freshly-installed version can show them on launch.
-  try { localStorage.setItem('alex_whatsnew', JSON.stringify({ version: update.version, body: update.body ?? '' })); } catch { /* ignore */ }
   await relaunch();
 }
 
@@ -95,4 +94,19 @@ export async function installAddonUpdate(addonDir: string, manifest: ManifestAdd
     url: manifest.url,
     expectedSha256: manifest.sha256 ?? null,
   });
+}
+
+// One seamless update that does BOTH the addon and the app, so the user clicks once.
+// Order matters: the addon install only writes files to disk (no restart), so it runs FIRST and
+// survives the app's relaunch. The app install then downloads, stashes the release notes, and
+// relaunches -- which kills this process, so nothing after it runs. onPhase reports progress.
+export async function installAll(
+  app: Update | null,
+  addon: { dir: string; manifest: ManifestAddon } | null,
+  onPhase?: (phase: 'addon' | 'app', pct: number) => void,
+): Promise<{ addon?: AddonInstallResult; relaunched: boolean }> {
+  let addonRes: AddonInstallResult | undefined;
+  if (addon) { onPhase?.('addon', 0); addonRes = await installAddonUpdate(addon.dir, addon.manifest); }
+  if (app) { await installUpdate(app, (p) => onPhase?.('app', p)); return { addon: addonRes, relaunched: true }; }
+  return { addon: addonRes, relaunched: false };
 }
