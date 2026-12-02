@@ -3,6 +3,7 @@
 // own predicate; only these id sets and item-flag bits are shared.
 export const ALWAYS_BAGS = new Set([0, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16]); // inventory + carry + wardrobes
 export const MOG_ONLY_BAGS = new Set([1, 2, 4, 9]); // Safe, Storage, Locker, Safe 2
+export const WARDROBE_BAGS = new Set([8, 10, 11, 12, 13, 14, 15, 16]); // Wardrobe 1-8
 
 // The Temporary bag. Its contents (event/battlefield temp items) cannot be moved,
 // traded, stored, or tagged, so tagging and Organize ignore anything held here.

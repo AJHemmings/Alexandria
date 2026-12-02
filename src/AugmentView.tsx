@@ -16,6 +16,7 @@ import { gearInstancesFor, augKey, readGearCfg, cfgReady, wantedSummary, buildGe
 import { useNowTick } from './reltime';
 import { useSettings } from './settings';
 import { bagColor } from './bagColors';
+import { WARDROBE_BAGS } from './bagConstants';
 import { useAnon } from './anonymize';
 
 function GearRow({ name, id, assets, hasBmp, showDesc, loc }: { name: string; id?: number; assets?: string; hasBmp: boolean; showDesc?: boolean; loc?: ReactNode }) {
@@ -252,8 +253,15 @@ function AmbuscadePanel({ conn, assets, inv, zone, fixedNear, experimental, runn
     return out.sort((a, b) => a.name.localeCompare(b.name) || a.bagId - b.bagId || a.slot - b.slot);
   }, [inv, capeToJob]);
 
+  // "Hide Wardrobes" narrows the list to capes outside the Wardrobes (Inventory, Satchel, Sack, Case, Mog storage)
+  // for players with a lot of capes. The selection resolves against what is shown, so a hidden cape is never the
+  // one a run acts on; turning the filter off brings the saved choice back.
+  const [hideWards, setHideWards] = useStickyPersisted('aug.amb.hidewards', false);
+  const shown = useMemo(() => (hideWards ? instances.filter((i) => !WARDROBE_BAGS.has(i.bagId)) : instances), [instances, hideWards]);
+  const hiddenCount = instances.length - shown.length;
+
   const [selKey, setSelKey] = useStickyPersisted('aug.amb.sel', '');
-  const sel = resolveSel(selKey, instances, inv);
+  const sel = resolveSel(selKey, shown, inv);
   useEffect(() => { if (sel && sel.key !== selKey) setSelKey(sel.key); }, [sel?.key, selKey]);
   const job = capeToJob.get((sel?.name ?? nameFromSelKey(selKey)).toLowerCase());
 
@@ -314,9 +322,24 @@ function AmbuscadePanel({ conn, assets, inv, zone, fixedNear, experimental, runn
 
   return (
     <>
-      <Group title="Cape">
+      <Group
+        title="Cape"
+        right={
+          <Button
+            size="xs"
+            variant="ghost"
+            active={hideWards}
+            aria-pressed={hideWards}
+            onClick={() => setHideWards((v) => !v)}
+            title={hideWards ? 'Showing capes outside the Wardrobes only. Click to show every cape.' : 'Hide the capes stored in the Wardrobes'}
+          >
+            <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" /></svg>
+            Hide Wardrobes{hideWards && hiddenCount > 0 ? ` (${hiddenCount})` : ''}
+          </Button>
+        }
+      >
         <div className="px-3.5 py-3">
-          <EquipList items={instances} selected={sel?.key ?? ''} onSelect={setSelKey} res={res} assets={assets} />
+          <EquipList items={shown} selected={sel?.key ?? ''} onSelect={setSelKey} res={res} assets={assets} empty={hideWards && instances.length > 0 ? 'Every cape is in a Wardrobe. Turn off Hide Wardrobes to see them.' : undefined} />
         </div>
       </Group>
       {ambiguous && (
@@ -548,17 +571,18 @@ function AugText({ text }: { text: string }) {
 
 type Inst = { key: string; name: string; bagId: number; bagName: string; slot: number; aug: string[] };
 
-function EquipList({ items, selected, onSelect, res, assets }: {
+function EquipList({ items, selected, onSelect, res, assets, empty }: {
   items: Inst[]; selected: string; onSelect: (key: string) => void;
   res: { idOf: (n: string) => number | undefined; has: (id?: number) => boolean };
   assets?: string;
+  empty?: string;
 }) {
   const [filter, setFilter] = useState('');
   const shown = useMemo(() => {
     const q = filter.trim().toLowerCase();
     return q ? items.filter((i) => { const id = res.idOf(i.name); return id != null ? itemNameMatches(id, i.name, q) : nameMatches(i.name, q); }) : items;
   }, [items, filter, res]);
-  if (items.length === 0) return <div className="text-[12px] text-fg-4 text-center py-6">None of these are in your bags.</div>;
+  if (items.length === 0) return <div className="text-[12px] text-fg-4 text-center py-6">{empty ?? 'None of these are in your bags.'}</div>;
   return (
     <div className="flex flex-col gap-2.5">
       <SearchInput value={filter} onChange={setFilter} wrap="" placeholder="Filter equipment…"
@@ -885,6 +909,9 @@ export default function AugmentView({ view = 'ambuscade' }: { view?: 'ambuscade'
   const [name, setName] = useStickyChar();
   const active = online.find((k) => k.name === name) ?? online[0];
   useEffect(() => { if (active && active.name !== name) setName(active.name); }, [active, name]);
+  // Declared before the early return below: a hook after it runs only once a character is online, which makes
+  // React throw "rendered more hooks" when the first character connects while this tab is already open.
+  const [rollTab, setRollTab] = useStickyPersisted<'single' | 'bulk'>('aug.rolltab', 'single');
 
   if (online.length === 0) {
     return (
@@ -899,7 +926,6 @@ export default function AugmentView({ view = 'ambuscade' }: { view?: 'ambuscade'
 
   const conn = active?.conn;
   const aug = active?.aug;
-  const [rollTab, setRollTab] = useStickyPersisted<'single' | 'bulk'>('aug.rolltab', 'single');
   // The detailed per-item roll progress is a single-roll concern; during a bulk roll each
   // character's status is shown inline in the batch list instead.
   const showProgress = view === 'ambuscade' || rollTab === 'single';
