@@ -9,6 +9,7 @@ import {
 import { resolveItemName, itemNameMatches, itemFullName } from './itemNames';
 import { openUseAll } from './useAllHost';
 import { isPoolOverlay, isGearsetWindow } from './overlayWindow';
+import { isInvBarWindow } from './invBarWindow';
 import { addRuleToChars, removeRuleFromChar } from './poolRules';
 import { findEntriesFor, getFindCache, type FindEntry } from './findCache';
 import { MOG_ONLY_BAGS } from './bagConstants';
@@ -809,4 +810,6 @@ export const VERB_FORMS: { verb: string; params: Param[] }[] = [
   { verb: 'watch', params: [{ kind: 'op', label: 'Action' }, { kind: 'item', label: 'Item' }, { kind: 'threshold', label: 'Threshold', optional: true }] },
 ];
 
-if (!isPoolOverlay() && !isGearsetWindow()) onAxCommand(runAxCommand);
+// Every window loads this module; only the main window answers `//ax` style commands. The pop-out windows (pool overlay,
+// gearsets, inventory bar) must not, or each command is answered once per open window and the chat output doubles.
+if (!isPoolOverlay() && !isGearsetWindow() && !isInvBarWindow()) onAxCommand(runAxCommand);

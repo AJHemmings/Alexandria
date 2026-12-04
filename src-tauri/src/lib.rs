@@ -85,6 +85,36 @@ fn sha256_hex(bytes: &[u8]) -> String {
     s
 }
 
+// Folders the Windower addon writes into. They are created here, from the desktop app, and never by the addon:
+// windower.create_dir spins forever inside the game client (100% CPU, the window stops responding), so the addon
+// only writes into folders that already exist and skips the write when one is missing.
+const ADDON_DIRS: [&str; 7] = [
+    "data", "data/assets", "debug", "debug/ambuscade", "debug/reforge", "debug/pull", "debug/captures",
+];
+
+// Only touches a folder that really is an Alexandria addon folder (it holds the addon main file), so a wrong
+// manual path never gets stray folders. Returns how many folders had to be created.
+fn ensure_addon_dirs_in(target: &Path) -> Result<usize, String> {
+    let is_addon = target.join("Alexandria.lua").is_file() || target.join("AlexandriaDev.lua").is_file();
+    if !is_addon {
+        return Err(format!("not an Alexandria addon folder: {}", target.display()));
+    }
+    let mut created = 0usize;
+    for rel in ADDON_DIRS.iter() {
+        let p = target.join(rel);
+        if !p.is_dir() {
+            fs::create_dir_all(&p).map_err(|e| format!("mkdir {}: {}", p.display(), e))?;
+            created += 1;
+        }
+    }
+    Ok(created)
+}
+
+#[tauri::command]
+fn ensure_addon_dirs(addon_dir: String) -> Result<usize, String> {
+    ensure_addon_dirs_in(Path::new(&addon_dir))
+}
+
 fn should_skip_addon_path(rel: &str) -> bool {
     let normalized = rel.replace('\\', "/");
     if normalized.starts_with("data/") || normalized == "data" {
@@ -199,6 +229,7 @@ fn install_addon_update(
         files_written += 1;
     }
 
+    let _ = ensure_addon_dirs_in(target);
     let installed_version = read_addon_version(target).unwrap_or_else(|| "unknown".to_string());
     Ok(AddonInstallResult {
         installed_version,
@@ -653,6 +684,7 @@ pub fn run() {
             broadcast_box_command,
             read_installed_addon_version,
             install_addon_update,
+            ensure_addon_dirs,
             http_get,
             ahsearch::ah_history,
             ahsearch::ah_category,

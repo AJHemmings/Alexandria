@@ -1,6 +1,6 @@
 _addon.name = 'Alexandria'
-_addon.author = 'Noirblanc'
-_addon.version = '0.0.35'
+_addon.author = 'Mak'
+_addon.version = '0.0.39'
 _addon.commands = {'alexandria', 'alex', 'ax'}
 
 local socket = require('socket')
@@ -226,9 +226,9 @@ local AH_ZONES = {
 
 local NOMAD_ZONES = { [26] = true, [53] = true, [247] = true, [248] = true, [249] = true, [250] = true, [252] = true }
 
-if windower.dir_exists and not windower.dir_exists(windower.addon_path .. 'data') then
-    windower.create_dir(windower.addon_path .. 'data')
-end
+-- Folders (data/, data/assets, debug/...) are created by the desktop app, never by the addon:
+-- windower.create_dir spins forever inside the game client (100% CPU, the window stops responding).
+-- A missing folder only means the write that needs it is skipped.
 
 local icon_ok, icon_extractor = pcall(require, 'icon_extractor')
 local icon_dir = windower.addon_path .. 'data/assets'
@@ -239,9 +239,6 @@ icon_bulk = false
 icon_bulk_total = 0
 icon_bulk_t = 0
 icon_passive = false
-if icon_ok and windower.dir_exists and not windower.dir_exists(icon_dir) then
-    windower.create_dir(icon_dir)
-end
 
 local function queue_icon(id)
     if not icon_ok or not id or id == 0 then return end
@@ -3192,7 +3189,6 @@ function gorpa_scan_finish()
         lines[#lines + 1] = ('[+%6.3f] %s 0x%03X len=%-3d %s'):format(e.t, e.dir == 'in' and 'IN ' or 'OUT', e.id, e.len, e.hex)
     end
     local base = windower.addon_path .. 'debug'
-    if windower.dir_exists and not windower.dir_exists(base) then windower.create_dir(base) end
     local fname = ('gorpascan_%s.txt'):format(os.date('%Y%m%d_%H%M%S'))
     local f = io.open(base .. '/' .. fname, 'w')
     if f then f:write(table.concat(lines, '\n') .. '\n'); f:close() end
@@ -5297,7 +5293,6 @@ end
 function org_log_write(lines)
     if not org_debug or type(lines) ~= 'table' or #lines == 0 then return end
     local base = windower.addon_path .. 'debug'
-    if windower.dir_exists and not windower.dir_exists(base) then windower.create_dir(base) end
     local f = io.open(base .. '/organize.log', 'a')
     if f then f:write(table.concat(lines, '\n') .. '\n\n'); f:close() end
 end
@@ -5823,7 +5818,6 @@ local function do_organize(rules, preview)
         for lid, n in pairs(org_overflow) do ovj[#ovj + 1] = '"' .. lid .. '":' .. tostring(n) end
         p[#p + 1] = table.concat(ovj, ',') .. '}}'
         local base = windower.addon_path .. 'debug'
-        if windower.dir_exists and not windower.dir_exists(base) then windower.create_dir(base) end
         local f = io.open(base .. '/organize_snapshot.json', 'w')
         if f then f:write(table.concat(p)); f:close() end
     end
@@ -6994,16 +6988,8 @@ do
     -- Passive ambuscade augment diagnostics: append a per-day log under debug/ambuscade/ so a material
     -- loss (material spent but cape not augmented) can always be triaged after the fact. Observe-only;
     -- globals (not locals) to stay under the main-chunk 200-local cap.
-    amb_dir_ready = false
     function amb_log(line)
         local base = windower.addon_path .. 'debug/ambuscade'
-        if not amb_dir_ready then
-            if windower.dir_exists and windower.create_dir then
-                if not windower.dir_exists(windower.addon_path .. 'debug') then windower.create_dir(windower.addon_path .. 'debug') end
-                if not windower.dir_exists(base) then windower.create_dir(base) end
-            end
-            amb_dir_ready = true
-        end
         local ok, f = pcall(io.open, base .. '/' .. os.date('%Y-%m-%d') .. '.log', 'a')
         if ok and f then f:write(('[%s] %s\n'):format(os.date('%H:%M:%S'), line)); f:close() end
     end
@@ -8691,17 +8677,9 @@ end
 -- lost-material report can be reconstructed exactly -- what was traded, the menu, and the carry-bag counts
 -- before and after each trade -- and the safety check (rf_verify_advance) that HALTS the queue instead of
 -- silently advancing when a step consumed materials but produced no upgraded piece.
-rf_dir_ready = false
 RF_VERIFY_SECS = 20
 function rf_log(line)
     local base = windower.addon_path .. 'debug/reforge'
-    if not rf_dir_ready then
-        if windower.dir_exists and windower.create_dir then
-            if not windower.dir_exists(windower.addon_path .. 'debug') then windower.create_dir(windower.addon_path .. 'debug') end
-            if not windower.dir_exists(base) then windower.create_dir(base) end
-        end
-        rf_dir_ready = true
-    end
     -- Per-CHARACTER file. Multibox game instances share this addons folder (that is why the paused-queue file
     -- is per-name too), so a single shared log would interleave every character's queue and two simultaneous
     -- writes could garble a line. One file per character keeps each queue's trail clean and isolated.
@@ -8717,16 +8695,8 @@ end
 -- ---- Frame-crash log. The prerender / packet / build_slips paths are wrapped in xpcall; if one throws
 -- (e.g. a Windower lib blowing up on a bad table), the loop keeps running instead of stalling silently, and
 -- the full stack is captured here so the culprit is exact. One file per character under debug/pull/<date>.log.
-pull_dir_ready = false
 function pull_log(line)
     local base = windower.addon_path .. 'debug/pull'
-    if not pull_dir_ready then
-        if windower.dir_exists and windower.create_dir then
-            if not windower.dir_exists(windower.addon_path .. 'debug') then windower.create_dir(windower.addon_path .. 'debug') end
-            if not windower.dir_exists(base) then windower.create_dir(base) end
-        end
-        pull_dir_ready = true
-    end
     local me = windower.ffxi.get_player()
     local nm = ((me and me.name) or 'unknown'):gsub('[^%w]', '')
     local ok, f = pcall(io.open, base .. '/' .. nm .. '_' .. os.date('%Y-%m-%d') .. '.log', 'a')
@@ -9969,7 +9939,6 @@ function org_cache_rules(msg)
     local ok, raw = pcall(json.encode, msg)
     if not ok or type(raw) ~= 'string' then return end
     local base = windower.addon_path .. 'debug'
-    if windower.dir_exists and not windower.dir_exists(base) then windower.create_dir(base) end
     local f = io.open(base .. '/last_org.json', 'w')
     if f then f:write(raw); f:close() end
 end
@@ -10736,7 +10705,6 @@ windower.register_event('addon command', function(...)
             alex_chat(207, '[Alexandria] organize debug log OFF')
         elseif sub == 'clear' then
             local base = windower.addon_path .. 'debug'
-            if windower.dir_exists and not windower.dir_exists(base) then windower.create_dir(base) end
             local f = io.open(base .. '/organize.log', 'w')
             if f then f:close() end
             alex_chat(207, '[Alexandria] organize log cleared (debug/organize.log)')
@@ -10782,7 +10750,6 @@ windower.register_event('addon command', function(...)
             else
                 table.sort(lines)
                 local base = windower.addon_path .. 'debug'
-                if windower.dir_exists and not windower.dir_exists(base) then windower.create_dir(base) end
                 local f = io.open(base .. '/store_export.txt', 'w')
                 if f then f:write(table.concat(lines, '\n') .. '\n'); f:close() end
                 alex_chat(207, ('[Alexandria] exported %d NPC(s) to debug/store_export.txt -- send that file to the developer'):format(n))
@@ -10912,8 +10879,6 @@ windower.register_event('addon command', function(...)
                 end
 
                 local base = windower.addon_path .. 'debug'
-                if windower.dir_exists and not windower.dir_exists(base) then windower.create_dir(base) end
-                if windower.dir_exists and not windower.dir_exists(base .. '/captures') then windower.create_dir(base .. '/captures') end
                 local function san(s) return (tostring(s):gsub('[^%w]', '-')) end
                 local fname = ('%s_%s_%s.txt'):format(san(npcname), san(primary), os.date('%Y%m%d_%H%M%S'))
                 local f = io.open(base .. '/captures/' .. fname, 'w')

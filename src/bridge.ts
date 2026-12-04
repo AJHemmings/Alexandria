@@ -476,6 +476,7 @@ function onLine(conn: number, line: string) {
     // reuse prior per-character data when the very same character is reconnecting.
     const sameChar = !!prev && prev.id === f.id;
     const carry = sameChar ? prev : undefined;
+    ensureAddonDirs(f.apath);
     // Seed the online box from THIS character's own persisted snapshot (looked up by name,
     // so never another character's). Mog storage -- Locker/Safe/Storage -- only loads at a
     // Moogle and reads empty in the field, so without a seed the first live report would
@@ -1202,6 +1203,15 @@ const ADDON_VER_KEY = 'alexandria-addon-ver';
 const ADDON_DIR_MANUAL_KEY = 'alexandria-addon-dir-manual';
 
 const addonManualSubs = new Set<() => void>();
+
+// The addon writes into data/ and debug/ folders but must never create them itself (windower.create_dir freezes
+// the game client), so the first time we learn an addon folder we make sure they exist. Idempotent, once per folder.
+const ensuredAddonDirs = new Set<string>();
+function ensureAddonDirs(apath: string | undefined): void {
+  if (!inTauri || !apath || ensuredAddonDirs.has(apath)) return;
+  ensuredAddonDirs.add(apath);
+  void invoke('ensure_addon_dirs', { addonDir: apath }).catch(() => { ensuredAddonDirs.delete(apath); });
+}
 
 function persistAddon(info: AddonInfo): void {
   try {
