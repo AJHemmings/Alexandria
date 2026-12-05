@@ -3195,6 +3195,77 @@ function gorpa_scan_finish()
     alex_chat(207, ('[Alexandria] gorpascan saved -> debug/%s (%d packets)'):format(fname, #s.events), 'action')
 end
 
+-- Focused Gorpa sniffer (//ax gorpa). Logs only the packets of an NPC menu conversation (event start / update / end,
+-- the shop list, shop and inventory changes, currency) with every 32-bit word of the payload decoded, so the
+-- "used / remaining this month" figures and the Total Hallmarks claim flow can be read straight from the numbers.
+-- Each line is appended to debug/captures/gorpa_<time>.txt as it happens, so a freeze cannot lose it. It writes only
+-- if that folder already exists (the app creates it) and never creates folders in game.
+-- //ax gorpa note <text> drops a labelled marker into the log so each packet can be tied to what was done in game.
+gorpa_watch = nil
+GORPA_WATCH_MAX = 900  -- seconds before it switches itself off
+GORPA_WATCH_IN = {
+    [0x032] = true, [0x033] = true, [0x034] = true, [0x036] = true, [0x03C] = true, [0x03D] = true, [0x03E] = true,
+    [0x03F] = true, [0x052] = true, [0x05C] = true, [0x027] = true, [0x02A] = true, [0x01F] = true, [0x020] = true,
+    [0x113] = true, [0x118] = true,
+}
+GORPA_WATCH_OUT = {
+    [0x01A] = true, [0x05A] = true, [0x05B] = true, [0x083] = true, [0x084] = true, [0x085] = true,
+    [0x10F] = true, [0x115] = true,
+}
+
+function gorpa_watch_write(line)
+    local w = gorpa_watch
+    if not w then return end
+    local f = io.open(w.path, 'a')
+    if f then f:write(line .. '\n'); f:close() end
+end
+
+function gorpa_watch_words(data)
+    local n = math.min(math.floor((#data - 4) / 4), 16)
+    local t = {}
+    for i = 0, n - 1 do t[#t + 1] = tostring(rd_u32(data, 5 + i * 4)) end
+    return table.concat(t, ' ')
+end
+
+function gorpa_watch_record(dir, id, data)
+    local w = gorpa_watch
+    if not w then return end
+    local set = (dir == 'in') and GORPA_WATCH_IN or GORPA_WATCH_OUT
+    if not set[id] then return end
+    local ok, err = pcall(function()
+        w.n = w.n + 1
+        gorpa_watch_write(('[+%8.3f] %s 0x%03X len=%d  words: %s\n           hex: %s'):format(
+            os.clock() - w.t0, dir == 'in' and 'IN ' or 'OUT', id, #data, gorpa_watch_words(data), dbox_hex(data)))
+    end)
+    if not ok then
+        gorpa_watch = nil
+        alex_chat(207, '[Alexandria] gorpa sniffer stopped by an error: ' .. tostring(err), 'error')
+    end
+end
+
+function gorpa_watch_start()
+    if gorpa_watch then return false, 'already running' end
+    local path = windower.addon_path .. 'debug/captures/' .. os.date('gorpa_%Y%m%d_%H%M%S.txt')
+    local f = io.open(path, 'w')
+    if not f then return false, 'debug/captures is missing; start the Alexandria app once so it creates the folder' end
+    f:write(('=== gorpa sniffer %s ===\n'):format(os.date('%Y-%m-%d %H:%M:%S')))
+    f:close()
+    gorpa_watch = { t0 = os.clock(), path = path, n = 0, name = path:match('[^/\\]+$') }
+    return true
+end
+
+function gorpa_watch_stop(why)
+    local w = gorpa_watch
+    if not w then return end
+    gorpa_watch_write(('=== end (%s)  packets logged=%d ==='):format(why or 'stopped', w.n))
+    gorpa_watch = nil
+    alex_chat(207, ('[Alexandria] gorpa sniffer off (%s) -> debug/captures/%s  (%d packets)'):format(why or 'stopped', w.name, w.n), 'action')
+end
+
+function gorpa_watch_tick(now)
+    if gorpa_watch and os.clock() - gorpa_watch.t0 > GORPA_WATCH_MAX then gorpa_watch_stop('timeout') end
+end
+
 function capture_record(dir, id, data)
     if not capture or not CAPTURE_IDS[id] then return end
     if not capture.tname then
@@ -9654,6 +9725,7 @@ end
 windower.register_event('incoming chunk', function(id, data, modified, injected)
     if capture then capture_record('in', id, data) end
     if gorpa_scan then gorpa_scan_record('in', id, data) end
+    if gorpa_watch then gorpa_watch_record('in', id, data) end
     if po_state ~= 0 and packets_ok then
         local ok, r = xpcall(function() return po_incoming(id, data) end, debug.traceback)
         if not ok then pull_log('PO_INCOMING CRASH (id=' .. tostring(id) .. '):\n' .. tostring(r)); r = nil end
@@ -9817,6 +9889,7 @@ end)
 windower.register_event('outgoing chunk', function(id, original, modified, injected)
     if capture then capture_record('out', id, modified or original) end
     if gorpa_scan then gorpa_scan_record('out', id, modified or original) end
+    if gorpa_watch then gorpa_watch_record('out', id, modified or original) end
     -- A real appraise/confirm means the player is working the sell menu by hand. Hold off our
     -- own auto-sell for a few seconds so an injected 0x085 can't confirm the item they are only
     -- price-checking (0x084 appraise and 0x085 confirm share one server-side selected-item slot).
@@ -10207,6 +10280,7 @@ function alex_prerender()
     PF('cfarm_tick', cfarm_tick, now)
     PF('curio_scan_tick', curio_scan_tick, now)
     PF('gorpa_scan_tick', gorpa_scan_tick, now)
+    PF('gorpa_watch_tick', gorpa_watch_tick, now)
     PF('store_tick', store_tick, now)
     PF('store_drop_tick', store_drop_tick, now)
     PF('gobbie_tick', gobbie_tick, now)
@@ -10892,6 +10966,26 @@ windower.register_event('addon command', function(...)
         else
             gorpa_scan = { t0 = os.clock(), events = {} }
             alex_chat(207, '[Alexandria] gorpascan ON for 60s -- zone in / walk to Gorpa now, select ONE item (Enter, do NOT confirm the purchase)', 'action')
+        end
+    elseif cmd == 'gorpa' then
+        local sub = (a[2] or ''):lower()
+        if sub == 'note' then
+            if not gorpa_watch then
+                alex_chat(207, '[Alexandria] gorpa sniffer is off; run //ax gorpa first', 'error')
+            else
+                local text = table.concat(a, ' ', 3)
+                gorpa_watch_write(('[+%8.3f] NOTE  %s'):format(os.clock() - gorpa_watch.t0, text))
+                alex_chat(207, '[Alexandria] noted: ' .. text, 'action')
+            end
+        elseif gorpa_watch then
+            gorpa_watch_stop('stopped')
+        else
+            local ok, why = gorpa_watch_start()
+            if ok then
+                alex_chat(207, ('[Alexandria] gorpa sniffer ON (15 min max) -> debug/captures/%s. //ax gorpa note <text> before each step, //ax gorpa to stop'):format(gorpa_watch.name), 'action')
+            else
+                alex_chat(207, '[Alexandria] gorpa sniffer: ' .. tostring(why), 'error')
+            end
         end
     elseif cmd == 'learn' then
         local sub = (a[2] or ''):lower()

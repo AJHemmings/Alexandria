@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useKnownCharacters, useAvailableIcons, useAmbCheck, type InvBag } from './bridge';
+import { useKnownCharacters, useAvailableIcons, useAmbCheck, broadcastCurrency, requestCurrency, type InvBag } from './bridge';
 import { CharacterSelect, SectionTabs, Stepper, Group } from './ui';
 import { Icon } from './ShopView';
 import { useItemNames } from './itemNames';
@@ -119,6 +119,11 @@ export default function AmbuscadeRewardsView() {
   const online = useMemo(() => known.filter((c) => c.online && c.conn != null), [known]);
   const active = online.find((c) => c.name === name) ?? online[0];
   const conn = active?.conn;
+
+  // The game only pushes Hallmarks / Badges of Gallantry / Total Hallmarks when the in-game currency screen
+  // opens, so ask for them as the tab opens and again when the selected character changes.
+  useEffect(() => { void broadcastCurrency(); }, []);
+  useEffect(() => { if (conn != null) requestCurrency(conn); }, [conn]);
 
   useEffect(() => {
     if (!armed || !ambCheck) return;
