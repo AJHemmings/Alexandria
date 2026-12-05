@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent as RPointerEvent } from 'react';
 import { getCurrentWindow, availableMonitors } from '@tauri-apps/api/window';
-import { LogicalSize, PhysicalPosition } from '@tauri-apps/api/dpi';
+import { PhysicalPosition, PhysicalSize } from '@tauri-apps/api/dpi';
+import { invoke } from '@tauri-apps/api/core';
+import { appLocalDataDir } from '@tauri-apps/api/path';
 import { listen } from '@tauri-apps/api/event';
 import { inTauri, broadcastSync, useBoxes } from './bridge';
 import { useStickyPersisted } from './sticky';
@@ -10,6 +12,23 @@ import { invBarRows, normInvBarStyle, type InvBarStyle } from './invBar';
 import { saveInvBarGeom } from './invBarGeom';
 import { InvBarPill } from './InvBarPill';
 import { INVBAR_MODE_EVENT, INVBAR_MODE_KEY, INVBAR_STYLE_EVENT, type InvBarMode } from './invBarWindow';
+
+// What the bar's sizing did on this machine, newest last, written to invbar.log in the app data folder. A bar that
+// ends up clipped is otherwise a silent failure: every window call below is allowed to fail without a message.
+const trace: string[] = [];
+let traceTimer: number | undefined;
+function traceInvBar(line: string) {
+  trace.push(`${new Date().toISOString().slice(11, 23)} ${line}`);
+  if (trace.length > 60) trace.shift();
+  if (!inTauri) return;
+  if (traceTimer) window.clearTimeout(traceTimer);
+  traceTimer = window.setTimeout(async () => {
+    try {
+      const base = (await appLocalDataDir()).replace(/[\\/]+$/, '');
+      await invoke('write_text_file', { path: `${base}/invbar.log`, contents: trace.join('\n') + '\n' });
+    } catch { /* ignore */ }
+  }, 400);
+}
 
 type Pt = { x: number; y: number };
 // Everything is in physical pixels except the pointer, which arrives in CSS pixels and is scaled by `dpr`.
@@ -25,6 +44,7 @@ export default function InvBarOverlay() {
   const boxes = useBoxes();
   const anon = useAnon();
   const box = useRef<HTMLDivElement>(null);
+  const fitRef = useRef<(() => void) | null>(null);
 
   // Layout and look: the saved values on open, then whatever the main window pushes. Never written from here.
   const [saved] = useStickyPersisted<InvBarMode>(INVBAR_MODE_KEY, 'h');
@@ -53,18 +73,67 @@ export default function InvBarOverlay() {
   }, [connKey]);
 
   // Fit the window to the pill whenever it changes size (names, counts, layout, text size, font).
+  // The size is requested in physical pixels from the webview's own devicePixelRatio, so it matches what the page
+  // actually draws even if the window toolkit's DPI scale and the webview's disagree (mixed-DPI monitors,
+  // fractional scaling). After each resize the real window and page-viewport sizes are read back; if the pill is
+  // still clipped the request grows by the shortfall and is sent again (up to 3 times). Each pass is logged.
   useEffect(() => {
     const el = box.current;
     if (!win || !el) return;
-    const fit = () => {
+    let dead = false;
+    let running = false;
+    let rerun = false;
+    const need = () => {
       const r = el.getBoundingClientRect();
-      if (r.width > 0 && r.height > 0) void win.setSize(new LogicalSize(Math.ceil(r.width), Math.ceil(r.height))).catch(() => {});
+      const dpr = window.devicePixelRatio || 1;
+      return { w: Math.ceil(r.width * dpr), h: Math.ceil(r.height * dpr), cssW: r.width, cssH: r.height, dpr };
     };
-    fit();
-    const ro = new ResizeObserver(fit);
+    const fit = async () => {
+      if (running) { rerun = true; return; }
+      running = true;
+      try {
+        do {
+          rerun = false;
+          let n = need();
+          if (!(n.w > 0 && n.h > 0)) break;
+          let reqW = n.w;
+          let reqH = n.h;
+          const sf = await win.scaleFactor().catch(() => 0);
+          for (let attempt = 0; attempt < 3 && !dead; attempt++) {
+            await win.setSize(new PhysicalSize(reqW, reqH)).catch((e) => traceInvBar(`setSize failed: ${String(e)}`));
+            await new Promise((res) => window.setTimeout(res, 120));
+            const got = await win.innerSize().catch(() => null);
+            n = need();
+            const viewW = window.innerWidth;
+            const viewH = window.innerHeight;
+            traceInvBar(`try ${attempt}: pill ${n.cssW.toFixed(1)}x${n.cssH.toFixed(1)}css dpr ${n.dpr} toolkit-scale ${sf} asked ${reqW}x${reqH}px got ${got ? `${got.width}x${got.height}` : '?'}px viewport ${viewW}x${viewH}css`);
+            if (!got) break;
+            const shortW = Math.max(0, n.w - got.width, Math.ceil((n.cssW - viewW - 1) * n.dpr));
+            const shortH = Math.max(0, n.h - got.height, Math.ceil((n.cssH - viewH - 1) * n.dpr));
+            if (shortW === 0 && shortH === 0) break;
+            reqW = got.width + shortW;
+            reqH = got.height + shortH;
+          }
+        } while (rerun && !dead);
+      } finally { running = false; }
+    };
+    fitRef.current = () => { void fit(); };
+    void fit();
+    void document.fonts?.ready.then(() => { if (!dead) void fit(); });
+    const settle = window.setTimeout(() => { if (!dead) void fit(); }, 800);
+    const ro = new ResizeObserver(() => { void fit(); });
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => { dead = true; fitRef.current = null; window.clearTimeout(settle); ro.disconnect(); };
   }, [win]);
+
+  // The resize observer is the main trigger, but anything that changes the pill (a name, a count, the layout, the
+  // text size, the font) also asks for a fit directly, so the window follows even if the observer callback is late.
+  const rows = invBarRows(boxes, anon);
+  const contentKey = `${mode}|${JSON.stringify(style)}|${rows.map((r) => `${r.n}${r.u}/${r.m}`).join(',')}`;
+  useEffect(() => {
+    const t = window.setTimeout(() => fitRef.current?.(), 80);
+    return () => window.clearTimeout(t);
+  }, [contentKey]);
 
   // Where the window is (physical px), kept current from move events so a drag can start without an async read,
   // and saved (logical px) so the bar reopens where it was left.
@@ -138,7 +207,7 @@ export default function InvBarOverlay() {
 
   return (
     <InvBarPill
-      rows={invBarRows(boxes, anon)}
+      rows={rows}
       mode={mode}
       style={style}
       pillRef={box}
