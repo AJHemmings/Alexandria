@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { dlog } from './debugLog';
+import { ahTrace } from './ahTrace';
 import {
   useKnownCharacters, useAvailableIcons, useAhMessages, useAhCatalog, requestAhCatalog, requestIcons, useItemDescription,
   ahMenu, ahSlots, ahBuy, ahSell, addPendingListing, ahClearSlot, ahCancel, ffxiahSid, FFXIAH_SID, openExternal,
@@ -128,22 +130,30 @@ export default function AuctionView() {
     window.setTimeout(() => setSpin(false), 700);
   };
 
-  // Load slots as soon as the Listings tab is open AND a connected character is standing at an auction house.
-  // This is keyed on "at an AH" rather than only on the tab/character changing, so arriving at the counter with
-  // the tab already open still loads. Every connected character at an AH that hasn't loaded yet is asked, which
-  // also fills the All Characters view. It retries a few times in case the first request is dropped (the addon
-  // discards queued AH requests if you leave the zone mid-queue) and stops by itself once the slots arrive.
-  const needLoad = online.filter((k) => k.conn != null && (k.atah ?? k.ah?.atah) && !k.ah?.init).map((k) => k.conn!);
-  const needLoadKey = needLoad.join(',');
+  // Refresh the listings from the game every time the Listings tab opens, for every connected character standing
+  // at an auction house, and again for any character that arrives at one (or connects) while the tab is open.
+  // Whatever is already on screen (the addon's cache, or a copy saved earlier) is never taken as current: a
+  // character only counts as refreshed once the game has answered a request made since the tab opened. Requests
+  // are retried a few times in case one is dropped (the addon discards queued AH requests if you leave the zone
+  // mid-queue), and the retries stop by themselves once the answers arrive. This also fills the All Characters view.
+  const openedAt = useRef(0);
+  useEffect(() => { if (effTab === 'slots') openedAt.current = Date.now(); }, [effTab]);
+  const atAhKey = effTab === 'slots' ? online.filter((k) => k.conn != null && (k.atah ?? k.ah?.atah)).map((k) => k.conn!).join(',') : '';
+  const freshAt = useRef(new Map<number, number>());
+  freshAt.current = new Map(online.map((k) => [k.conn!, k.ahFreshAt ?? 0]));
   useEffect(() => {
-    if (effTab !== 'slots' || !needLoadKey) return;
-    const conns = needLoadKey.split(',').map(Number);
-    const ask = () => { for (const c of conns) ahMenu(c); };
+    if (effTab !== 'slots' || !atAhKey) return;
+    const since = openedAt.current;
+    const stale = () => atAhKey.split(',').map(Number).filter((c) => (freshAt.current.get(c) ?? 0) < since);
+    const ask = () => {
+      const cs = stale();
+      if (cs.length) { dlog('ah-open-refresh', { conns: cs }); ahTrace(`Listings open-refresh for conns ${cs.join(',')} (try ${tries})`); for (const c of cs) ahMenu(c); }
+    };
     let tries = 0;
     ask();
-    const t = window.setInterval(() => { if (++tries >= 5) window.clearInterval(t); else ask(); }, 6000);
+    const t = window.setInterval(() => { if (++tries >= 5 || stale().length === 0) window.clearInterval(t); else ask(); }, 6000);
     return () => window.clearInterval(t);
-  }, [effTab, needLoadKey]);
+  }, [effTab, atAhKey]);
 
   const navItem = target
     ? (cat.items.find((i) => i.id === target.id) ?? { id: target.id, n: target.n, cat: target.cat ?? '', lvl: target.lvl ?? 0, j: target.j ?? [], st: target.st, ac: target.ac })

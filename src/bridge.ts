@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { appLocalDataDir } from '@tauri-apps/api/path';
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { logPriceSnapshot } from './priceStore';
+import { ahTrace } from './ahTrace';
 
 export const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
@@ -142,6 +143,7 @@ export type Box = {
   nomadNear?: boolean;
   ah?: AhState;
   ahAt?: number;
+  ahFreshAt?: number; // when the game last answered a request from the app for this character's listings
   dbox?: DboxState;
   dboxStatus?: DboxStatus;
   tradeStatus?: TradeStatus;
@@ -236,6 +238,7 @@ export type KnownChar = {
   nomadNear?: boolean;
   ah?: AhState;
   ahAt?: number;
+  ahFreshAt?: number; // when the game last answered a request from the app for this character's listings
   dbox?: DboxState;
   dboxStatus?: DboxStatus;
   tradeStatus?: TradeStatus;
@@ -340,7 +343,7 @@ function rebuild() {
     known.set(b.name, {
       name: b.name, id: b.id, online: true, conn: b.conn,
       main: b.main, sub: b.sub, zone: b.zone, zoneName: b.zoneName, px: b.px, py: b.py, assets: b.assets,
-      inv: b.inv ?? pc?.inv, keyItems: b.keyItems ?? pc?.keyItems, keyAt: b.keyAt ?? pc?.keyAt, pool: b.pool, party: b.party, slips: b.slips, org: b.org, orgPlan: b.orgPlan, orgPreview: b.orgPreview, orgDone: b.orgDone, orgOk: b.orgOk, cur: b.cur ?? pc?.cur, curAt: b.curAt ?? pc?.curAt, atah: b.atah, inTown: b.inTown, server: b.server, gil: b.gil, mog: b.mog, nomadNear: b.nomadNear, ah: b.ah ?? pc?.ah, dbox: b.dbox, dboxStatus: b.dboxStatus, tradeStatus: b.tradeStatus, shop: b.shop, npcNear: b.npcNear, fixedNear: b.fixedNear, porter: b.porter, porterNear: b.porterNear, vendorNear: b.vendorNear, convert: b.convert, resupply: b.resupply, pvendor: b.pvendor, pvendorNear: b.pvendorNear, useProg: b.useProg, storeZone: b.storeZone, store: b.store, aug: b.aug, reforge: b.reforge, unity: b.unity, augInfo: b.augInfo, bzSellers: b.bzSellers, bzListings: b.bzListings, bzMy: b.bzMy, bzScan: b.bzScan, bzMem: b.bzMem, ahAt: b.ah ? Date.now() : pc?.ahAt, savedAt: pc?.savedAt,
+      inv: b.inv ?? pc?.inv, keyItems: b.keyItems ?? pc?.keyItems, keyAt: b.keyAt ?? pc?.keyAt, pool: b.pool, party: b.party, slips: b.slips, org: b.org, orgPlan: b.orgPlan, orgPreview: b.orgPreview, orgDone: b.orgDone, orgOk: b.orgOk, cur: b.cur ?? pc?.cur, curAt: b.curAt ?? pc?.curAt, atah: b.atah, inTown: b.inTown, server: b.server, gil: b.gil, mog: b.mog, nomadNear: b.nomadNear, ah: b.ah ?? pc?.ah, ahFreshAt: b.ahFreshAt, dbox: b.dbox, dboxStatus: b.dboxStatus, tradeStatus: b.tradeStatus, shop: b.shop, npcNear: b.npcNear, fixedNear: b.fixedNear, porter: b.porter, porterNear: b.porterNear, vendorNear: b.vendorNear, convert: b.convert, resupply: b.resupply, pvendor: b.pvendor, pvendorNear: b.pvendorNear, useProg: b.useProg, storeZone: b.storeZone, store: b.store, aug: b.aug, reforge: b.reforge, unity: b.unity, augInfo: b.augInfo, bzSellers: b.bzSellers, bzListings: b.bzListings, bzMy: b.bzMy, bzScan: b.bzScan, bzMem: b.bzMem, ahAt: b.ah ? Date.now() : pc?.ahAt, savedAt: pc?.savedAt,
     });
   }
   knownSnapshot = [...known.values()].sort((a, b) => (a.online === b.online ? a.name.localeCompare(b.name) : a.online ? -1 : 1));
@@ -521,6 +524,7 @@ function onLine(conn: number, line: string) {
       curAt: carry?.curAt ?? pc?.curAt,
       keyAt: carry?.keyAt ?? pc?.keyAt,
       ah: carry?.ah,
+      ahFreshAt: carry?.ahFreshAt,
       dbox: carry?.dbox,
       dboxStatus: carry?.dboxStatus,
       tradeStatus: carry?.tradeStatus,
@@ -619,7 +623,11 @@ function onLine(conn: number, line: string) {
     autoLotFeedCb?.(prev?.name, f.on, !!f.all);
   } else if (f.t === 'ah' && prev) {
     const ahState = { atah: f.atah, init: f.init, qn: f.qn, slots: f.slots };
-    byConn.set(conn, { ...prev, ah: ahState, lastSeen: Date.now() });
+    // A loaded frame on a connection we have asked is the game answering; the addon resending its cache when it
+    // reconnects arrives on a new connection we have not asked, so it never counts as fresh.
+    const fresh = f.init && ahAskedAt.has(conn);
+    ahTrace(`frame conn ${conn} ${prev.name} init=${f.init} atah=${f.atah} queued=${f.qn} slots=${f.slots.length} ${ahAskedAt.has(conn) ? `${Date.now() - ahAskedAt.get(conn)!}ms after the last ask` : 'unasked'}${fresh ? ' -> counted as fresh' : ''}`);
+    byConn.set(conn, { ...prev, ah: ahState, ahFreshAt: fresh ? Date.now() : prev.ahFreshAt, lastSeen: Date.now() });
     // Remember this character's listings so the All-Characters total covers every toon, not just the one
     // currently at an auction house. Only snapshot a real (init) load, so an empty pre-load frame can't wipe it.
     if (f.init) schedulePersist({ name: prev.name, ah: ahState, ahAt: Date.now(), savedAt: Date.now() } as PersistedChar);
@@ -825,8 +833,10 @@ export function useAhListings(): AhListing[] {
   return useSyncExternalStore((cb) => { listingListeners.add(cb); return () => listingListeners.delete(cb); }, () => ahListings, () => ahListings);
 }
 
-export function ahMenu(conn: number) { sendBoxCommand(conn, JSON.stringify({ cmd: 'ahmenu' })); }
-export function ahSlots(conn: number) { sendBoxCommand(conn, JSON.stringify({ cmd: 'ahslots' })); }
+// Connections the app has asked for their auction listings (the game's answer is what makes a listing "fresh").
+const ahAskedAt = new Map<number, number>();
+export function ahMenu(conn: number) { ahAskedAt.set(conn, Date.now()); ahTrace(`ask  conn ${conn} (ahmenu)`); sendBoxCommand(conn, JSON.stringify({ cmd: 'ahmenu' })); }
+export function ahSlots(conn: number) { ahAskedAt.set(conn, Date.now()); ahTrace(`ask  conn ${conn} (ahslots)`); sendBoxCommand(conn, JSON.stringify({ cmd: 'ahslots' })); }
 export function ahBuy(conn: number, id: number, single: number, price: number, qty: number) { sendBoxCommand(conn, JSON.stringify({ cmd: 'ahbuy', id, single, price, qty })); }
 export function ahSell(conn: number, id: number, single: number, price: number, qty: number, bag?: number, slot?: number) {
   sendBoxCommand(conn, JSON.stringify({ cmd: 'ahsell', id, single, price, qty, ...(bag != null ? { bag, slot } : {}) }));
@@ -1179,7 +1189,7 @@ export async function startBridge() {
   if (started || !inTauri) return;
   started = true;
   await listen<{ conn: number; line: string }>('alexandria://box-msg', (e) => onLine(e.payload.conn, e.payload.line));
-  await listen<number>('alexandria://box-gone', (e) => { byConn.delete(e.payload); rebuild(); });
+  await listen<number>('alexandria://box-gone', (e) => { byConn.delete(e.payload); ahAskedAt.delete(e.payload); rebuild(); });
 }
 
 const subscribe = (cb: () => void) => { listeners.add(cb); return () => { listeners.delete(cb); }; };
